@@ -1,0 +1,6405 @@
+import { buildDailyFive } from "./daily-five-view";
+import { createDailyFive } from "./daily-five-controller";
+import { dockStyles } from "./x-dock-styles";
+import { draftStyles } from "./x-draft-styles";
+import { mountReplyTyping } from "./x-reply-typing";
+import {
+  captureFreshRadarTweets, findHeavyHitters, heavyHitters, heavyLoading, heavyTried, markFreshRadarTried, mergeHeavyHitterEntry,
+  resetFreshReachRadar, schedulePersistReach, showAllFreshRadar, syncFreshReachShortlistIntoRadar, toggleShowAllFreshRadar,
+} from "./x-fresh-reach";
+import { draftFeatures, replyEdit, type DraftFeatures, type ReplyEdit } from "../lib/edit-learning";
+import type { ReplyPostTarget, ReplyTypingHandoff } from "../lib/reply-typing-handoff";
+import { CONFIG } from "../lib/config";
+import { rememberOverlayView } from "../lib/overlay-view";
+import { overlayFrame, loadOverlaySizes, isOverlayResizing, resetOverlayLayout, disposeOverlayFrames } from "../lib/overlay-size";
+import { opportunityPresentation, replyPriorityTone, replyConversationLabel } from "../lib/opportunity-presentation";
+import { REPLY_ANGLES, REPLY_STYLES, type ReplyStyleId } from "../lib/prompts";
+import { backfillOriginals } from "../lib/community-backfill";
+import { parseTimelineTweets, parseUser, pickDiscoveryTweets, pickOwnPostsWithStats, nicheSearchQuery, freshReachExplorationQueries, nicheTopics, type OwnPost, type TwttrTweet } from "../lib/twttr";
+import { computeMomentum, dailyShape } from "../lib/momentum";
+import { activityCells, chain, pickCallout } from "../lib/activity";
+import { profileCheck, analyzeBio, type ProfileState } from "../lib/profile-check";
+import { aggregateAccounts, communityReturns, isConfirmedReply, rankAccounts, concentration, cadenceTrend, foldOwnDelta, matchOutcomes, accountTrend, learnFeatures, accountRankMultipliers, fillAuthorReplied, replyVerificationSummary, mergeReplyOutcomes, GLOBAL_THIN, type PostMetrics, type DailyDelta, type FetchedReply } from "../lib/learn-stats";
+import { aggregateSupporters, originalReturns, scopeInboundRecords, inboundFromSearch, inboundKind, mergeInboundRecords, SUPPORTERS_MAX, rankSupporters, fuseMutual, cadence as supCadence, reciprocalConcentration, GLOBAL_THIN as SUP_GLOBAL_THIN, type EngagedRecord, type Rel } from "../lib/supporters";
+import { ideaTokens, jaccard, TOO_SIMILAR, INPUT_DEDUP, COPY_LEAK, copyLeak, isEnglish, isBait, looksLikeRT, classifyShape, scoreWinner, percentile, bandFor, isBreakout, calibrateRates, setRateTable, shapePerformance, type Band, type Shape } from "../lib/idea-quality";
+import { reconcileIdeaPublications, type IdeaPublication } from "../lib/idea-outcomes";
+import { nextShipSlots, reminderState, formatSlot, reminderToastLine } from "../lib/schedule";
+import { freshStore, addTarget, removeTarget, excludeFromTargets, inReachBand, reachMultipleLabel, freshnessLabel, earlyLabel, bandHiFor, selectPollBatch, slotOdds, TARGET_POLL_TTL_MS, type Target, type TargetStore } from "../lib/targets";
+import { rankThreads, TEND_WINDOW_MS } from "../lib/threads";
+import { AUTHOR_REACH_TTL_MS, HEAVY_HITTER_TTL_MS } from "../lib/twttr-policy";
+import { rankSuggestions, suggestionReason, type SuggestionInput } from "../lib/suggest-targets";
+import { isDuplicateReply, normalizeReply, pickReplyNudge, replyPaceStatus, replyQualityWarning, REPLY_PACE_EASEOFF, type ReplyPaceEvent, type ReplyPaceStatus } from "../lib/reply-hygiene";
+import { mountGoobi, type GoobiMood, type GoobiHandle } from "../lib/goobi";
+import { builderTier } from "../lib/community";
+import { freshOpportunityMetricStore, observeMany, momentumFor, applyMomentum, adjustedTargetTime, mergeOpportunityMetricStores, pruneStore as pruneOpportunityMetrics, type OpportunityMetricStore } from "../lib/opportunity-momentum";
+import { connectionEvidence, foldCompletedExchanges, freshRelationshipMemory, mergeRelationshipMemory, pruneRelationshipMemory, type RelationshipMemoryStore } from "../lib/relationship-memory";
+import { recommendReply, repeatAuthorWarning, replyFreshness, type ReplyRecommendation, type SupporterInput } from "../lib/reply-recommendation";
+import { FRESH_REACH_ACCOUNT_CHECKS, FRESH_REACH_ACCOUNT_CONCURRENCY, FRESH_REACH_CONTENT_CANDIDATES, FRESH_REACH_MAX_AGE_MS, FRESH_REACH_TOP_LENSES, FRESH_REACH_WATCHLIST_MAX, decayFreshReachEvidence, decayFreshReachMetric, freshReachAbsoluteDistribution, freshReachCandidate, freshReachContentEligible, freshReachCounterTotal, freshReachOpeningBand, freshReachOpeningScore, freshReachPostSignals, freshReachShortlist, incrementFreshReachCounter, isMassiveFreshReachAccount, mergeFreshReachCounters, pickFreshReachAccounts, pickFreshReachCandidates, pickFreshReachContentCandidates, recordFreshReachOpening, strongestFreshReachEvidence, type FreshReachAccount, type FreshReachCounterComponents, type FreshReachOpportunityKind, type FreshReachShortlistAccount } from "../lib/fresh-reach";
+import { DEFAULT_DAILY_GOALS, dailyGoalPercent, normalizeDailyGoals, type DailyGoals } from "../lib/daily-goals";
+import type { Message, ProductItem } from "../lib/types";
+import { assessXContribution, withPeerQuestion, xSurfaceRisk } from "../lib/x-contribution";
+import { hasCompleteXScores } from "../lib/x-score-contract";
+import { canUseXBroker, X_PAYLOAD_LIMITS } from "../lib/x-policy";
+
+/**
+ * Goobi — X (Twitter) reply copilot. Runs only on x.com/twitter.com.
+ * Scans timeline posts, asks the SW (Claude) to score reply-worthiness, badges
+ * the worthwhile ones, and drafts a reply in the user's voice on demand.
+ * DRAFT ONLY — never posts. Hardened (per adversarial review) for X's
+ * virtualized timeline: dedup by status id, skip ads/own posts, re-badge from
+ * cache on remount, rAF-coalesced scanning, a per-session call cap.
+ */
+
+const ACCENT = "#d69a5c";
+const INK = "#1a1206";
+const DONE = "#3aa564", DONE_INK = "#06210f"; // green "✓ commented" call-out on posts you've replied to
+const HOUR_MS = 3_600_000;
+const DAY_MS = 24 * HOUR_MS;
+const MAX_SCORE_CALLS = 40; // per page-session cost/ToS guard
+const BATCH = 12;
+
+let scoreCalls = 0;
+let enabled = false; // boot must validate consent and a key before reading X content
+let paused = false; // temporary "take a break" — halts scanning/surfacing/API until resumed
+export let selfHandle = "";
+let noKeyNotified = false;
+let scanCapNotified = false; // surface the per-session scan cap once, instead of silently stopping
+
+/** The user's products (relevance-tagged promotion) + legacy single-product fallback.
+ *  Read from storage on boot and kept fresh via storage.onChanged. */
+let xProducts: ProductItem[] = [];
+let legacyProduct = "";
+let xDefaultAngle = "";   // "" = use the scorer's per-post category; else a REPLY_ANGLES id
+let xDefaultProduct = ""; // "" = best-fit; else a product name to prefer when promoting
+let communitySparkOn = true; // default on; the draft-panel toggle persists this preference across tabs/restarts
+let editLearningOn = true;
+let learnLoopOn = false;  // close-the-loop kill switch: MEASURED outcomes influence ranking + the drafter's default angle. Default OFF until a real-data backtest validates the signal; even ON, learn-stats' own gates (fitCorr n>=12, bestAngle rel>=1.15, neutral-on-absent) keep it inert on thin data.
+let debugOn = false;      // dev-only: exposes window.__goobiExport() for backtesting. No product effect.
+
+/** Twttr (X-data API) enrichment, all read-only + best-effort. */
+export let xNiche = "";              // the niche query "Find spots" searches X for
+let premiumTier = "";         // "", "free", "premium", "premium+" — an honest covariate, never a score input
+let dailyGoals: DailyGoals = DEFAULT_DAILY_GOALS;
+let profileState: ProfileState | undefined; // own-profile harvest (pinned id + bio length), $0
+export let myFollowers = 0;          // the user's own follower count, for the reach sweet-spot
+let twttrUnconfigured = false; // once the SW reports no key/host, stop trying until settings change
+
+/** product host -> favicon data URL ("" = known no-favicon). Resolved by the SW
+ *  from Chrome's built-in `_favicon` cache (no network, no CORS) and inlined as a
+ *  data URL, since x.com's CSP blocks a direct external/extension favicon <img>. */
+const faviconCache = new Map<string, string>();
+function faviconHost(url?: string): string | undefined {
+  if (!url) return undefined;
+  try { return new URL(url.startsWith("http") ? url : `https://${url}`).hostname; } catch { return undefined; }
+}
+function faviconImg(url?: string): HTMLImageElement | undefined {
+  const host = faviconHost(url);
+  const data = host ? faviconCache.get(host) : undefined;
+  if (!data) return undefined; // undefined (not fetched) or "" (no favicon) -> caller uses the letter chip
+  const im = document.createElement("img"); im.className = "pfav"; im.src = data; im.alt = ""; im.onerror = () => im.remove();
+  return im;
+}
+async function loadFavicons(): Promise<void> {
+  const hosts = [...new Set(xProducts.map((p) => faviconHost(p.url)).filter((h): h is string => !!h && !faviconCache.has(h)))];
+  if (!hosts.length) return;
+  const resp = await send<{ favicons?: Record<string, string> }>({ type: "GET_FAVICONS", hosts });
+  if (invalidated || !contextOK()) return; // context may have died during the await
+  let any = false;
+  for (const [h, d] of Object.entries(resp?.favicons || {})) { faviconCache.set(h, d); if (d) any = true; } // cache "" too (known miss)
+  if (any) renderDock(); // upgrade the letter chips to the real favicon once it resolves
+}
+
+/** A colored letter chip standing in for a product when Chrome has no cached
+ *  favicon for its site. Deterministic per name, needs no network or permission. */
+function letterAvatar(name: string): HTMLElement {
+  const s = document.createElement("span"); s.className = "pini";
+  s.textContent = (name.trim()[0] || "·").toUpperCase();
+  let h = 0; for (let i = 0; i < name.length; i++) h = (h * 31 + name.charCodeAt(i)) >>> 0;
+  s.style.background = `hsl(${h % 360} 55% 42%)`; // deterministic per product name
+  return s;
+}
+
+/** The user's measured-best drafting angle, when the loop is on. Reads bestAngle, which
+ *  learn-stats sets ONLY when the top angle clears the +15% band over >=2 angles — so it's
+ *  inert on thin/ambiguous data. Caveat: this is a USER-level tendency, not post-specific, so
+ *  it ships behind the flag + the T1 (angle-stability) gate and stays a SOFT default. */
+function learnedBestAngle(): string | undefined {
+  return learnLoopOn ? learnFeatures(replyLog.sent, Date.now()).bestAngle : undefined;
+}
+/** The angle a draft should open with: the user's explicit default, else their measured-best
+ *  angle (loop on), else the scorer's per-post pick. Steer chips still override per-click. */
+function initialAngle(category?: string): string | undefined {
+  if (xDefaultAngle) return xDefaultAngle;
+  const measured = learnedBestAngle();
+  if (measured && measured !== "ask") return measured;
+  // A missing detail makes a post worth considering. Asking for it is optional.
+  return category === "ask" ? "connect" : category;
+}
+/** Which product to preselect among candidates: the user's default if present, else the first. */
+function defaultProductIndex(candidates: ProductItem[]): number {
+  if (!xDefaultProduct) return 0;
+  const i = candidates.findIndex((p) => p.name === xDefaultProduct);
+  return i >= 0 ? i : 0;
+}
+
+/** The product context string sent to the drafter: the (snapshotted) tagged
+ *  product for a promote opp, else all current products (the drafter picks if a
+ *  post invites it), else the legacy single-product fallback. */
+function productContext(product?: ProductItem): string | undefined {
+  const fmt = (p: ProductItem) => `${p.name}${p.blurb ? ` — ${p.blurb}` : ""}${p.url ? ` (${p.url})` : ""}`;
+  if (product) return fmt(product);
+  if (xProducts.length) return xProducts.map(fmt).join("\n");
+  return legacyProduct.trim() || undefined;
+}
+
+type ReplyMove = "add_detail" | "counterpoint" | "concrete_example" | "narrow_question" | "substantive_support";
+type ReplyRisk = "none" | "generic" | "promotional" | "context_mismatch" | "hostile";
+interface ScoredPost { peerQuestion?: string; i: number; score: number; reason: string; category?: string; products?: string[]; anchor?: string; replyMove?: ReplyMove; replyBrief?: string; risk?: ReplyRisk; }
+interface FreshReachEvidence {
+  runId: string; discoveredAt: number; observedAt: number; expiresAt: number;
+  repliesObserved: number; sizeMultiple: number;
+  accountSource: "watchlist" | "tracked" | "heavy-hitter" | "latest";
+  accountPriority: number; observedOpportunity: number; contentFit: number;
+  kind: FreshReachOpportunityKind;
+  viewsObserved?: number; engagementsObserved?: number;
+  viewsPerMinute?: number; engagementsPerMinute?: number;
+  distributionScore: number;
+  openingScore?: number;
+}
+export interface HeavyHitterEntry {
+  followers: number; engRate: number; n: number; at?: number;
+  distributionScore?: number; distributionObservedAt?: number;
+  viewRate?: number; viewRateObservedAt?: number;
+  peakViews?: number; peakViewsObservedAt?: number;
+  peakEngagements?: number; peakEngagementsObservedAt?: number;
+  discoveredAt?: number; lastSeenAt?: number; lastCheckedAt?: number;
+  checks?: number; checkCounts?: FreshReachCounterComponents;
+  strongOpenings?: number; openingBaseCount?: number; openingEventIds?: string[]; latestPostId?: string;
+  openingPostIds?: string[];
+  shortlisted?: boolean; replyViewOutcomes?: number; replyViewScore?: number; bestReplyViews?: number; shortlistAt?: number;
+  source?: "top" | "latest";
+}
+export interface HeavyHitterStore { ownerHandle?: string; niche?: string; entries?: Record<string, HeavyHitterEntry>; }
+interface FreshReachWatchEntry {
+  handle: string; followers: number; addedAt: number;
+  lastCheckedAt?: number; checks?: number; strongOpenings?: number; openingPostIds?: string[];
+}
+interface FreshReachWatchStore { ownerHandle: string; entries: FreshReachWatchEntry[]; }
+
+/** status id -> last result. Authoritative dedup + instant re-badge on remount. */
+const seen = new Map<string, { score: number; reason: string; category?: string; products?: ProductItem[]; anchor?: string; replyMove?: ReplyMove; replyBrief?: string; risk?: ReplyRisk; isReplyToOwnPost?: boolean; inputKey?: string }>();
+
+/** Collected reply-worthy posts, surfaced in the always-on dock. */
+interface Opp { id: string; author: string; text: string; score: number; reason: string; context?: string; postedAt?: number; likes?: number; replies?: number; views?: number; reposts?: number; quotes?: number; avatar?: string; category?: string; products?: ProductItem[]; name?: string; followers?: number; source?: "feed" | "search" | "target" | "fresh-reach"; freshReach?: FreshReachEvidence; anchor?: string; replyMove?: ReplyMove; replyBrief?: string; risk?: ReplyRisk; verified?: boolean; manual?: boolean; isReplyToOwnPost?: boolean; }
+const opps = new Map<string, Opp>();
+let opportunityMetrics: OpportunityMetricStore = freshOpportunityMetricStore();
+function observeOpportunityTweets(posts: Array<{ id: string; postedAt?: number; likes?: number; replies?: number; reposts?: number; views?: number }>): void {
+  const next = observeMany(opportunityMetrics, posts, Date.now());
+  opportunityMetrics = next.store;
+  if (next.changed) safeSet({ [CONFIG.X_OPPORTUNITY_METRICS_KEY]: opportunityMetrics });
+}
+function opportunityMomentum(id: string, now = Date.now()) { return momentumFor(opportunityMetrics.tracks[id], now); }
+let dockOpen = false;
+let dockFilter = "";
+const expandedReplyCards = new Set<string>(); // one reply card at a time exposes evidence + secondary actions
+
+interface Queued { id: string; author: string; text: string; context?: string; el: HTMLElement; isReplyToOwnPost: boolean; }
+const queue: Queued[] = [];
+/** Posts sent to Claude and awaiting a score — guards against re-queueing the
+ *  same post during the request window (e.g. a Rescan mid-flight). */
+const inFlight = new Set<string>();
+let scoreGeneration = 0;
+let flushBusy = false;
+let scoreRetryAt = 0;
+let scanErrorNotified = false;
+const scoreFailures = new Map<string, { inputKey: string; attempts: number }>();
+
+/** Auto scanning and manual Add must read exactly the same bounded content. */
+function readFeedPost(el: HTMLElement): Omit<Queued, "el"> | null {
+  const info = statusInfo(el);
+  const text = outerText(el).slice(0, 400);
+  if (!info || !text) return null;
+  return { ...info, text, context: quotedText(el)?.slice(0, 320), isReplyToOwnPost: isReplyToOwnPost(el) };
+}
+
+function feedInputKey(post: Omit<Queued, "el">): string {
+  return JSON.stringify([post.id, post.author.toLowerCase(), post.text, post.context || "", post.isReplyToOwnPost]);
+}
+
+/** Unmounted snapshots remain valid; a recycled or expanded live row does not. */
+function feedPostMatches(post: Queued): boolean {
+  if (!post.el.isConnected) return true;
+  const live = readFeedPost(post.el);
+  return !!live && feedInputKey(live) === feedInputKey(post);
+}
+
+export function getLocal(key: string): Promise<unknown> {
+  return new Promise((res) => {
+    try { chrome.storage.local.get(key, (o) => res(chrome.runtime.lastError ? undefined : o[key])); }
+    catch { res(undefined); } // context died mid-call
+  });
+}
+/** chrome.storage.local.set THROWS SYNCHRONOUSLY once the context is invalidated — before
+ *  it returns a promise — so a trailing `.catch()` never attaches and the error escapes.
+ *  Gate on the live context + wrap, so every persist is best-effort and never uncaught. */
+export function safeSet(obj: Record<string, unknown>): void {
+  if (invalidated || !contextOK()) return;
+  try { void chrome.storage.local.set(obj).catch(() => { /* best-effort */ }); } catch { /* context died mid-call */ }
+}
+export function send<T>(msg: unknown): Promise<T | undefined> {
+  return new Promise((res) => {
+    try {
+      chrome.runtime.sendMessage(msg, (r) => res(chrome.runtime.lastError ? undefined : (r as T)));
+    } catch {
+      res(undefined);
+    }
+  });
+}
+
+/** The extension context dies when the unpacked extension is reloaded/updated while
+ *  a page stays open — the old content script keeps running but chrome.* is gone, so
+ *  the next call throws "Extension context invalidated". Detect it and shut down
+ *  cleanly (stop the loops, drop the UI) instead of spewing uncaught errors. */
+let invalidated = false;
+let bodyObs: MutationObserver | null = null;
+let urlPoll: ReturnType<typeof setInterval> | undefined;
+let remindPoll: ReturnType<typeof setInterval> | undefined; // draft-and-remind due-watcher (30s, no network)
+let pacePoll: ReturnType<typeof setInterval> | undefined; // local adaptive pace decay; no network
+function contextOK(): boolean { try { return !!chrome.runtime?.id; } catch { return false; } }
+function teardown(): void {
+  if (invalidated) return;
+  invalidated = true;
+  disposeOverlayFrames();
+  try { bodyObs?.disconnect(); } catch { /* ignore */ }
+  if (urlPoll) clearInterval(urlPoll);
+  if (remindPoll) clearInterval(remindPoll);
+  if (pacePoll) clearInterval(pacePoll);
+  if (flushTimer) clearTimeout(flushTimer);
+  try { resetPlay(); } catch { /* ignore */ } // destroy the big Goobi + cancel in-flight treats
+  try { stopIdeasGoobi(); } catch { /* ignore */ }
+  try { clearReplyPostHighlight(); } catch { /* ignore */ }
+  try { dockHost?.remove(); } catch { /* ignore */ } // detaching the dock stops Goobi's loops (they self-guard on isConnected)
+  try { dismissPanel(true); } catch { /* ignore */ }
+}
+
+/** Belt-and-suspenders for the orphaned-content-script race: when the extension is reloaded while
+ *  x.com stays open, the old script can throw "Extension context invalidated" from an ASYNC
+ *  continuation (a pending sendMessage/storage callback, a timer, an image load) that the per-call
+ *  guards can't wrap. Catch it globally, shut down quietly once, and swallow it so it never surfaces
+ *  as an uncaught console error. */
+function isCtxInvalidated(e: unknown): boolean {
+  const msg = (e as { message?: string } | null)?.message ?? String(e ?? "");
+  return /context invalidated|extension context/i.test(msg);
+}
+window.addEventListener("error", (ev) => { if (isCtxInvalidated(ev.error) || isCtxInvalidated(ev.message)) { teardown(); ev.preventDefault(); } }, true);
+window.addEventListener("unhandledrejection", (ev) => { if (isCtxInvalidated(ev.reason)) { teardown(); ev.preventDefault(); } });
+
+/* ---------- X DOM extraction (resilient to quote-tweets / virtualization) ---------- */
+
+function statusInfo(el: HTMLElement): { id: string; author: string } | null {
+  // The article's canonical permalink is the anchor wrapping its <time>.
+  const a =
+    (el.querySelector('a[href*="/status/"] time')?.closest("a") as HTMLAnchorElement | null) ||
+    el.querySelector<HTMLAnchorElement>('a[href*="/status/"]');
+  const m = (a?.getAttribute("href") || "").match(/^\/([^/]+)\/status\/(\d+)/);
+  return m ? { author: m[1], id: m[2] } : null;
+}
+
+/** Outer post text — not the nested quoted tweet (which lives in a role=link). */
+function outerText(el: HTMLElement): string {
+  const texts = Array.from(el.querySelectorAll('[data-testid="tweetText"]'));
+  const outer = texts.find((t) => !t.closest('[role="link"]')) || texts[0];
+  return outer?.textContent?.trim() || "";
+}
+function quotedText(el: HTMLElement): string | undefined {
+  const q = Array.from(el.querySelectorAll('[data-testid="tweetText"]')).find((t) => t.closest('[role="link"]'));
+  return q?.textContent?.trim() || undefined;
+}
+function isPromoted(el: HTMLElement): boolean {
+  if (el.closest('[data-testid="placementTracking"]') || el.querySelector('a[href*="/paid-partnerships-policy"]')) return true;
+  return Array.from(el.querySelectorAll("span")).some((s) => {
+    const t = s.textContent?.trim();
+    return t === "Promoted" || t === "Ad" || t === "Paid partnership";
+  });
+}
+export function getSelf(): string {
+  if (!enabled || paused || invalidated) return "";
+  const a = document.querySelector<HTMLAnchorElement>('[data-testid="AppTabBar_Profile_Link"]');
+  return (a?.getAttribute("href") || "").replace(/^\//, "").toLowerCase();
+}
+
+/** Whether X explicitly renders this outer post as "Replying to @me". This is deliberately
+ * structural and conservative: an @mention inside the tweet body or author header must never be
+ * mistaken for a comment on the user's post. X does not expose the parent status id in feed DOM,
+ * so the visible reply-context row is the strongest honest signal available without an API call. */
+function isReplyToOwnPost(el: HTMLElement, handle = selfHandle || getSelf()): boolean {
+  const self = handle.replace(/^@+/, "").toLowerCase();
+  if (!self) return false;
+  const ownPath = `/${self}`;
+  const links = Array.from(el.querySelectorAll<HTMLAnchorElement>('a[href]')).filter((a) => {
+    const path = (a.getAttribute("href") || "").split(/[?#]/, 1)[0].replace(/\/$/, "").toLowerCase();
+    return path === ownPath && !a.parentElement?.closest('[role="link"]') && !a.closest('[data-testid="User-Name"], [data-testid="tweetText"], [data-testid="Tweet-User-Avatar"], [data-testid^="UserAvatar-Container"]');
+  });
+  for (const link of links) {
+    let node: HTMLElement | null = link.parentElement;
+    for (let depth = 0; node && node !== el && depth < 5; depth++, node = node.parentElement) {
+      const label = (node.textContent || "").replace(/\s+/g, " ").trim();
+      if (label.length <= 160 && /\breplying to\b/i.test(label)) {
+        // A secondary participant in “Replying to @someone and @me” is not the parent.
+        return label.match(/\breplying to\s*@([a-z0-9_]+)/i)?.[1]?.toLowerCase() === self;
+      }
+    }
+  }
+  return false;
+}
+
+/** The OUTER author's display name (not the @handle) — skip the quoted tweet's. */
+function displayName(el: HTMLElement): string | undefined {
+  const un = Array.from(el.querySelectorAll<HTMLElement>('[data-testid="User-Name"]')).find((n) => !n.closest('[role="link"]'));
+  if (!un) return undefined;
+  // User-Name text is "Display Name@handle·time"; the name is everything before the @handle.
+  const name = (un.textContent || "").split("@")[0].replace(/[·•].*$/s, "").replace(/​/g, "").trim();
+  return name || undefined;
+}
+
+/** Whether the OUTER author shows a verified badge (best-effort; no badge if unsure). */
+function isVerified(el: HTMLElement): boolean {
+  const un = Array.from(el.querySelectorAll<HTMLElement>('[data-testid="User-Name"]')).find((n) => !n.closest('[role="link"]'));
+  return !!un?.querySelector('[data-testid="icon-verified"], svg[aria-label="Verified account"]');
+}
+
+/** The OUTER author's avatar URL — skip the quoted tweet's avatar (role=link). */
+function avatarUrl(el: HTMLElement): string | undefined {
+  const cs = Array.from(el.querySelectorAll<HTMLElement>('[data-testid="Tweet-User-Avatar"], [data-testid^="UserAvatar-Container"]'));
+  const c = cs.find((n) => !n.closest('[role="link"]')) || cs[0];
+  if (!c) return undefined;
+  const src = c.querySelector<HTMLImageElement>("img")?.getAttribute("src");
+  if (src?.startsWith("http")) return src;
+  for (const n of c.querySelectorAll<HTMLElement>("[style*='background-image']")) {
+    const m = n.style.backgroundImage.match(/url\("?(https?:[^")]+)"?\)/);
+    if (m) return m[1];
+  }
+  return undefined;
+}
+
+/* ---------- post stats: freshness + engagement ---------- */
+
+/** Exact post time (epoch ms) from the article's <time datetime>. Prefers the
+ *  OUTER post's time, not a nested quoted tweet's (role=link) — mirrors
+ *  outerText()/quotedText() so quote-tweets report their own age, not the quote's. */
+function postedAtMs(el: HTMLElement): number | undefined {
+  const times = Array.from(el.querySelectorAll<HTMLElement>('a[href*="/status/"] time'));
+  const t = times.find((n) => !n.closest('[role="link"]')) || times[0];
+  const dt = t?.getAttribute("datetime");
+  const ts = dt ? Date.parse(dt) : NaN;
+  return Number.isNaN(ts) ? undefined : ts;
+}
+
+/** "1.2K" / "3,400" / "2 345" / "2M" -> integer. Rejects malformed (.1, 1.2.3). */
+function parseCount(s: string): number | undefined {
+  const m = s.replace(/[,\s]/g, "").match(/(\d+(?:\.\d+)?)\s*([KMB])?/i);
+  if (!m) return undefined;
+  const base = parseFloat(m[1]);
+  if (!Number.isFinite(base)) return undefined;
+  const mult = { k: 1e3, m: 1e6, b: 1e9 }[(m[2] || "").toLowerCase()] ?? 1;
+  return Math.round(base * mult);
+}
+
+interface PostStats { postedAt?: number; likes?: number; replies?: number; reposts?: number; views?: number; }
+
+/** Engagement counts. The action-bar's aria-label carries EXACT totals
+ *  ("45 replies, 12 reposts, 678 likes, 9,001 views"); fall back to the
+ *  abbreviated per-button text ("1.2K") when the label is absent. */
+function engagement(el: HTMLElement): PostStats {
+  // Resolve the OUTER post's action bar, not a nested quoted tweet's (role=link);
+  // scope the button fallbacks to that same bar so quote-tweets don't bleed.
+  const groups = Array.from(el.querySelectorAll<HTMLElement>('[role="group"][aria-label]'));
+  const group = groups.find((g) => !g.closest('[role="link"]')) || groups[0] || null;
+  const scope = group || el;
+  const label = group?.getAttribute("aria-label") || "";
+  // Letters in the label act as firewalls, so the count token captured before
+  // each keyword is just that metric's number; parseCount strips any leading
+  // separators and honors a K/M/B suffix if X ever abbreviates in the label.
+  const fromLabel = (re: RegExp): number | undefined => {
+    const m = label.match(re);
+    return m ? parseCount(m[1]) : undefined;
+  };
+  const fromButton = (testid: string): number | undefined => {
+    const txt = scope.querySelector<HTMLElement>(`[data-testid="${testid}"]`)?.textContent?.trim();
+    return txt ? parseCount(txt) : undefined;
+  };
+  return {
+    replies: fromLabel(/([\d.,\s]*\d[KMB]?)\s*(?:repl|comment)/i) ?? fromButton("reply"),
+    reposts: fromLabel(/([\d.,\s]*\d[KMB]?)\s*(?:repost|retweet)/i) ?? fromButton("retweet"),
+    likes: fromLabel(/([\d.,\s]*\d[KMB]?)\s*likes?\b/i) ?? fromButton("like") ?? fromButton("unlike"),
+    views: fromLabel(/([\d.,\s]*\d[KMB]?)\s*views?\b/i),
+  };
+}
+
+/** Snapshot a post's stats at capture time (counts can't be re-read once X
+ *  recycles the node; the timestamp is absolute so age stays accurate).
+ *  NOTE: when the virtualized timeline RE-RENDERS a seen post, scan()'s cached
+ *  branch refreshes the opp's likes/replies from the live node — so counts are
+ *  frozen only while a post stays off-screen, not forever. */
+function snapStats(el: HTMLElement): PostStats {
+  if (!el.isConnected) return {};
+  return { postedAt: postedAtMs(el), ...engagement(el) };
+}
+
+/** "now" | "5m" | "3h" | "2d" | "4w" | "6mo" from an epoch-ms timestamp. */
+function fmtAge(ms?: number): string | undefined {
+  if (!ms) return undefined;
+  const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
+  if (s < 60) return "now";
+  const m = Math.round(s / 60); if (m < 60) return `${m}m`;
+  const h = Math.round(m / 60); if (h < 24) return `${h}h`;
+  const d = Math.round(h / 24); if (d < 7) return `${d}d`;
+  const w = Math.round(d / 7); if (w < 5) return `${w}w`;
+  return `${Math.round(d / 30)}mo`;
+}
+
+/** 1234 -> "1.2k", 1200000 -> "1.2m". */
+function fmtCount(n?: number): string | undefined {
+  if (n === undefined) return undefined;
+  if (n < 1000) return String(n);
+  if (n < 1e6) return `${(n / 1e3).toFixed(n < 1e4 ? 1 : 0)}k`.replace(".0k", "k");
+  return `${(n / 1e6).toFixed(1)}m`.replace(".0m", "m");
+}
+
+/* ---------- scan / score ---------- */
+
+let scanPending = false;
+function requestScan() {
+  if (invalidated || !contextOK()) { teardown(); return; } // extension reloaded out from under us
+  if (scanPending || !enabled) return;
+  scanPending = true;
+  requestAnimationFrame(() => { scanPending = false; scan(); });
+}
+
+/** Harvest the profile CONVERSION surface from the user's own profile page ($0, DOM-only):
+ *  the pinned post's status id + the bio length. Guards against false claims — only harvests
+ *  when the profile header has rendered AND the timeline shows enough articles that a missing
+ *  "Pinned" label genuinely means no pinned post (never claims "no pin" off a half-loaded page). */
+/** The profile Posts timeline is a second source for matching visible parent IDs.
+ * No requests, profile text or reply guesses. Keep the newest 100 IDs only. */
+function observeOwnPosts(): void {
+  if (!inboundOwner || getSelf() !== inboundOwner || selfHandle !== inboundOwner) return;
+  const tab = document.querySelector('[data-testid="primaryColumn"] [role="tab"][aria-selected="true"]');
+  if (!tab || tab.textContent?.trim() !== "Posts") return;
+  const now = Date.now();
+  const sameOwner = profileState?.ownerHandle === inboundOwner;
+  const prior = sameOwner ? profileState?.visiblePosts : undefined;
+  const ids: Record<string, number> = { ...prior };
+  let added = false;
+  for (const el of document.querySelectorAll<HTMLElement>('[data-testid="primaryColumn"] article[data-testid="tweet"]')) {
+    const info = statusInfo(el);
+    if (!info || info.author.toLowerCase() !== inboundOwner || ids[info.id] || isPromoted(el)) continue;
+    const at = postedAtMs(el);
+    if (!at || at > now || now - at > 60 * DAY_MS || /replying to @/i.test(el.textContent || "")) continue;
+    ids[info.id] = at;
+    added = true;
+  }
+  if (!added) return;
+  const visiblePosts = Object.fromEntries(Object.entries(ids).filter(([,at]) => at <= now && now - at <= 60 * DAY_MS)
+    .sort((a,b) => b[1] - a[1]).slice(0,100));
+  if (JSON.stringify(visiblePosts) === JSON.stringify(prior)) return;
+  profileState = { ...(sameOwner ? profileState : {}), at: now, ownerHandle: inboundOwner, visiblePosts };
+  safeSet({ [CONFIG.X_PROFILE_KEY]: profileState });
+  refreshInboundScopes();
+}
+
+let profileHarvestAt = 0;
+function harvestOwnProfile(): void {
+  if (Date.now() - profileHarvestAt < 30_000) return; // settle window — the route re-scans constantly
+  if (!document.querySelector('[data-testid="UserName"]')) return; // header not rendered yet
+
+  // Conversion-surface signals from the already-rendered header (available even for a thin timeline).
+  // analyzeBio runs HERE so only the booleans are stored — the bio text never leaves the page.
+  const bioEl = document.querySelector('[data-testid="UserDescription"]');
+  const bioText = (bioEl?.textContent || "").trim(); // X omits the element entirely for an empty bio
+  const ba = bioText ? analyzeBio(bioText) : undefined;
+  let nameDescriptive: boolean | undefined;
+  const unText = document.querySelector('[data-testid="UserName"]')?.textContent || "";
+  if (unText && selfHandle) {
+    const hi = unText.indexOf("@" + selfHandle);
+    const namePart = (hi >= 0 ? unText.slice(0, hi) : unText).trim(); // the display name sits before the @handle
+    const norm = (s: string) => s.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    const hasSep = /[·|—–]/.test(namePart) || namePart.split(/\s+/).filter(Boolean).length >= 2; // a real name / descriptor
+    nameDescriptive = namePart.length > 0 && (hasSep || norm(namePart) !== norm(selfHandle));
+  }
+  // Banner: X links a set banner to /header_photo and serves it from /profile_banners/; an unset
+  // banner is a plain colored div with neither. (A rare miss → a mild, low-harm nag.)
+  const hasBanner = !!document.querySelector('a[href$="/header_photo"]') || !!document.querySelector('img[src*="profile_banners"]');
+  const extras = { bioLen: bioText.length, bioHasRole: ba?.hasRole, bioHasAudience: ba?.hasAudience, bioHasProof: ba?.hasProof, bioHasPromise: ba?.hasPromise, nameDescriptive, hasBanner };
+
+  const articles = document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]');
+  if (articles.length < 3) {
+    // Timeline too thin to trust pin detection (tiny account / still loading) — leave the pin fields
+    // untouched, but the header signals above are valid regardless.
+    profileState = { ...(profileState ?? { at: 0 }), ...extras, ownerHandle: selfHandle, at: Date.now() };
+    safeSet({ [CONFIG.X_PROFILE_KEY]: profileState });
+    profileHarvestAt = Date.now();
+    return;
+  }
+  profileHarvestAt = Date.now();
+  let pinnedId: string | undefined;
+  for (const el of articles) {
+    const sc = el.querySelector('[data-testid="socialContext"]');
+    if (sc && /pinned/i.test(sc.textContent || "")) { pinnedId = statusInfo(el)?.id; break; }
+  }
+  // A MISSING "Pinned" label is only trustworthy on an English UI — on "Épinglé"/"固定された"
+  // the regex never matches and a false "no pinned post" claim would break the honest mirror.
+  // A FOUND pin is trustworthy in any case (the regex matched).
+  const pinKnown = pinnedId != null || (document.documentElement.lang || "").toLowerCase().startsWith("en");
+  profileState = { ...(profileState ?? { at: 0 }), ...extras, ownerHandle: selfHandle, pinnedId, pinKnown, at: Date.now() };
+  safeSet({ [CONFIG.X_PROFILE_KEY]: profileState });
+}
+
+/** Manual-scan override window: an explicit ⟳ Rescan lets one pass run even at ease-off. */
+let manualScanUntil = 0;
+// Do not treat messages, private chat, settings or draft pages as a public feed.
+function privateXRoute(): boolean {
+  return /^\/(?:i\/)?(?:messages|chat|settings|compose|drafts)(?:\/|$)/i.test(location.pathname);
+}
+
+function scan() {
+  if (!enabled || paused || invalidated || privateXRoute()) return;
+  const previousSelf = selfHandle;
+  selfHandle = getSelf() || selfHandle;
+  syncInboundOwner();
+  if (dockOpen && dockView === "daily" && selfHandle !== previousSelf) renderDock();
+  // On the notifications route, harvest who engaged with ME instead of scoring posts to reply to.
+  if (location.pathname.startsWith("/notifications")) { scanNotifications(); return; }
+  if (location.pathname === "/search" && inboundOwner && getSelf() === inboundOwner) {
+    const terms = new URLSearchParams(location.search);
+    if (terms.get("f") === "live" && terms.get("q")?.toLowerCase().startsWith(`to:${inboundOwner} -from:${inboundOwner} filter:replies `)) {
+      // The history view reads explicit recipients only. Do not score an archive as a fresh feed.
+      scanNotifications(true);
+      return;
+    }
+  }
+  if (location.pathname.includes("/status/")) observeVisibleParent();
+  // On the user's OWN profile, harvest the conversion surface (pinned post + bio) at $0. No return —
+  // the normal scan continues (own posts are skipped by the self check anyway).
+  if (selfHandle && inboundOwner === selfHandle && location.pathname.toLowerCase() === "/" + selfHandle) {
+    if (profileState?.ownerHandle !== selfHandle) profileState = undefined;
+    observeOwnPosts();
+    harvestOwnProfile();
+  }
+  // Ease-off = STOP analyzing too. Past the pace line the ambient scan pauses (no new queueing,
+  // no Haiku spend) — surfacing more reply spots while the user should be cooling down is the
+  // opposite of the honest mirror. Manual actions still work: ⟳ Rescan opens a short window,
+  // and Find spots doesn't route through here at all. The pace chip/momentum strip show why.
+  if (currentReplyPace().level === "easeoff" && Date.now() > manualScanUntil) return;
+  if (scoreCalls >= MAX_SCORE_CALLS) {
+    if (!scanCapNotified) { scanCapNotified = true; toast("Scanned a lot this session — use Scan this page in the dock to keep finding spots."); }
+    return;
+  }
+  const additions: EngagedRecord[] = [];
+  document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]').forEach((el) => {
+    const info = readFeedPost(el);
+    if (!info) return;
+    // A reply to your post seen anywhere (feed, thread) is someone showing up for you: queue it
+    // with the notifications harvest so the Showed up list doesn't depend on visiting /notifications.
+    if (info.isReplyToOwnPost) captureInbound(el, info, true, additions);
+    if (inFlight.has(info.id)) return; // sent to Claude, awaiting its score
+    const inputKey = feedInputKey(info);
+    let cached = seen.get(info.id);
+    // X paints text, quoted context and reply context in separate updates. A score
+    // of an earlier partial read must not permanently decide the completed post.
+    if (cached && ((cached.inputKey && cached.inputKey !== inputKey) ||
+        (!cached.isReplyToOwnPost && info.isReplyToOwnPost))) {
+      seen.delete(info.id);
+      cached = undefined;
+      clearPostOverlay(el);
+    }
+    if (cached) {
+      const o = opps.get(info.id);
+      if (commentedIds.has(info.id)) badge(el, cached.reason, cached.category, o ? effectiveScore(o) : cached.score); // replied → green badge, not in the dock
+      else if (o) {
+        // Surfaced — refresh counts from the LIVE node X just re-rendered, so pileup/buried and the
+        // likes-reach fallback track the thread as it GROWS (freshness already recomputes live;
+        // frozen counts were the one stale term — a post that blew up after queueing kept ranking
+        // as an easy fresh reply). Zero API calls, no stored DOM refs: only nodes the virtualized
+        // timeline has put back on screen. Off-screen opps still refresh the next time you scroll by.
+        const live = engagement(el);
+        if (live.likes != null) o.likes = live.likes;
+        if (live.replies != null) o.replies = live.replies;
+        if (live.views != null) o.views = live.views;
+        if (live.reposts != null) o.reposts = live.reposts;
+        badge(el, o.reason, o.category, effectiveScore(o)); // surfaced (auto-scored or manually added)
+      }
+      else addButton(el); // scored but didn't make the cut → offer a manual "+ Add"
+      return;
+    }
+    if (queue.some((post) => post.id === info.id)) return;
+    if (isPromoted(el)) return;
+    if (selfHandle && info.author.toLowerCase() === selfHandle) return;
+    const failure = scoreFailures.get(info.id);
+    if (failure?.inputKey === inputKey && failure.attempts >= 2) return;
+    queue.push({ ...info, el });
+  });
+  addInbound(additions);
+  scheduleFlush();
+}
+
+let flushTimer: number | undefined;
+function scheduleFlush() {
+  // Continuous feed mutations must not keep pushing the scoring timer back.
+  if (flushTimer !== undefined || flushBusy || !queue.length) return;
+  flushTimer = setTimeout(() => { flushTimer = undefined; void flush(); }, Math.max(900, scoreRetryAt - Date.now())) as unknown as number;
+}
+
+async function flush() {
+  if (invalidated || !contextOK()) { teardown(); return; }
+  if (!enabled || paused || flushBusy || scoreCalls >= MAX_SCORE_CALLS) return;
+  if (privateXRoute()) { queue.length = 0; return; }
+  const batch: Queued[] = [];
+  const ids = new Set<string>();
+  while (queue.length && batch.length < BATCH) {
+    const queued = queue.shift()!;
+    if (!queued.el.isConnected) continue;
+    const live = readFeedPost(queued.el);
+    if (!live || live.id !== queued.id || ids.has(live.id) || seen.has(live.id) || inFlight.has(live.id) ||
+        isPromoted(queued.el) || live.author.toLowerCase() === selfHandle) continue;
+    const failure = scoreFailures.get(live.id);
+    if (failure?.inputKey === feedInputKey(live) && failure.attempts >= 2) continue;
+    // Capture after the batching delay, when X has had time to finish painting.
+    batch.push({ ...live, el: queued.el });
+    ids.add(live.id);
+  }
+  if (!batch.length) { requestScan(); return; }
+  flushBusy = true;
+  const generation = scoreGeneration;
+  const account = getSelf();
+  scoreCalls++;
+  const snap = batch.map((b) => ({ ...snapStats(b.el), avatar: b.el.isConnected ? avatarUrl(b.el) : undefined, name: b.el.isConnected ? displayName(b.el) : undefined, verified: b.el.isConnected ? isVerified(b.el) : undefined }));
+  const posts = batch.map((b, i) => ({
+    i, author: b.author, text: b.text, context: b.context,
+    // This observed relationship belongs in content-fit scoring: it distinguishes warm inbound
+    // conversation from a cold reply spot. Timing + reach still remain live local signals.
+    meta: b.isReplyToOwnPost ? "DIRECT COMMENT ON THE USER'S OWN POST" : undefined,
+  }));
+  batch.forEach((b) => inFlight.add(b.id));
+  refreshGoobi(); // Goobi concentrates while Claude analyzes the batch
+  try {
+    const resp = await send<{ scores?: ScoredPost[]; error?: string }>({
+      type: "SCORE_POSTS",
+      posts,
+    });
+    if (generation !== scoreGeneration || account !== getSelf() || invalidated || !enabled || paused) return;
+    if (resp?.error === "no-key") {
+      if (!noKeyNotified) { noKeyNotified = true; toast("Add your Anthropic key in the Goobi panel to enable reply suggestions."); }
+      enabled = false; // stop hammering until reload
+      return;
+    }
+    if (!resp || resp.error || !hasCompleteXScores(resp.scores, posts.map((post) => post.i))) {
+      scoreRetryAt = Date.now() + 5_000;
+      for (const b of batch) {
+        const inputKey = feedInputKey(b);
+        const old = scoreFailures.get(b.id);
+        scoreFailures.set(b.id, { inputKey, attempts: (old?.inputKey === inputKey ? old.attempts : 0) + 1 });
+      }
+      if (!scanErrorNotified) {
+        scanErrorNotified = true;
+        toast(resp?.error?.startsWith("jev-")
+          ? `Could not scan: ${friendlyErr(resp.error)}.`
+          : "Some posts couldn't be scored. Goobi will retry once; use Scan this page if needed.");
+      }
+      return;
+    }
+    scoreRetryAt = 0;
+    let changed = false;
+    for (const row of resp.scores ?? []) {
+      const b = batch[row.i];
+      if (!b || !feedPostMatches(b)) continue;
+      const s = row.peerQuestion ? withPeerQuestion(row, b.text, supporterSignals(Date.now())[normalizeWatchHandle(b.author)]) : row;
+      const contribution = assessXContribution({ ...s, text: b.text, context: b.context, isReplyToOwnPost: b.isReplyToOwnPost });
+      const reason = contribution.eligible ? (s.reason || "").split(/\s+/).slice(0, 6).join(" ")
+        : contribution.code === "missing-brief" && s.reason.startsWith("Jev: ") ? s.reason.slice(5) : contribution.reason;
+      const category = catId(s.category);
+      // The scorer returns product NAMES (resolved SW-side); map them to objects by
+      // identity so a reorder/edit can't mis-point. Snapshot the objects on the opp.
+      const products = category === "promote" && Array.isArray(s.products)
+        ? s.products.map((n) => xProducts.find((p) => p.name === n)).filter((p): p is ProductItem => !!p).slice(0, 2)
+        : undefined;
+      const stat = snap[s.i] ?? {};
+      scoreFailures.delete(b.id);
+      seen.set(b.id, { score: s.score, reason, category, products, anchor: s.anchor, replyMove: s.replyMove, replyBrief: s.replyBrief, risk: s.risk, isReplyToOwnPost: b.isReplyToOwnPost || undefined, inputKey: feedInputKey(b) });
+      if (commentedIds.has(b.id)) {
+        // Already replied to it — never surface it in the dock; keep only the green "✓ Commented" badge.
+        if (opps.delete(b.id)) changed = true;
+        if (statusInfo(b.el)?.id === b.id) badge(b.el, reason, category, s.score);
+      } else if (contribution.eligible) {
+        opps.set(b.id, { id: b.id, author: b.author, text: b.text, score: s.score, reason, category, products, anchor: s.anchor, replyMove: s.replyMove, replyBrief: s.replyBrief, risk: s.risk, context: b.context, postedAt: stat.postedAt, likes: stat.likes, replies: stat.replies, views: stat.views, reposts: stat.reposts, avatar: stat.avatar, name: stat.name, verified: stat.verified, source: "feed", isReplyToOwnPost: b.isReplyToOwnPost || undefined, manual: opps.get(b.id)?.manual });
+        changed = true;
+        if (statusInfo(b.el)?.id === b.id) badge(b.el, reason, category, effectiveScore(opps.get(b.id)!));
+      } else {
+        const ex = opps.get(b.id);
+        if (ex?.manual) {
+          // You pinned this one with "+ Add" — keep it, just refresh its real score/tag.
+          Object.assign(ex, { text: b.text, context: b.context, isReplyToOwnPost: b.isReplyToOwnPost, score: s.score, reason, category, products, anchor: s.anchor, replyMove: s.replyMove, replyBrief: s.replyBrief, risk: s.risk });
+          changed = true;
+          if (statusInfo(b.el)?.id === b.id) badge(b.el, reason, category, effectiveScore(ex));
+        } else {
+          // Re-scored below threshold (e.g. after a Rescan): prune the stale spot + badge.
+          if (opps.delete(b.id)) changed = true;
+          if (b.el.isConnected && statusInfo(b.el)?.id === b.id) {
+            clearPostOverlay(b.el);
+            addButton(b.el);
+          }
+        }
+      }
+    }
+    if (changed && (!dockOpen || (dockView !== "daily" && dockView !== "replies"))) renderDock();
+  } finally {
+    batch.forEach((b) => inFlight.delete(b.id));
+    flushBusy = false;
+    if (dockOpen && (dockView === "daily" || dockView === "replies") && !dockInputFocused()) renderDock();
+    refreshGoobi();
+    requestScan();
+    if (queue.length) scheduleFlush();
+  }
+}
+
+/** Manual rescan (dock button). Lifts the per-session cost cap and forgets prior
+ *  scores so every post currently on screen is re-evaluated fresh. Keeps the
+ *  opportunities already collected from scrolling — this refreshes, never wipes. */
+/** Pause/resume the copilot. Paused = no scanning, surfacing, or API calls; the
+ *  dock goes quiet until resumed. Persisted so it survives navigation + reload. */
+function setPaused(v: boolean): void {
+  paused = v;
+  if (v) scoreGeneration++; // discard assessments and target drafts that finish after pausing
+  safeSet({ [CONFIG.X_PAUSED_KEY]: v });
+  if (v) { if (pendingManualReply) cancelPendingManualReply(); dismissPanel(); if (dockPlayOpen) resetPlay(); } // close any open draft + collapse the playground while paused
+  renderDock();
+  if (v) { toast("Paused — the copilot is quiet until you resume."); }
+  else { toast("Resumed — finding reply spots again."); rescan(); }
+}
+
+function resetFeedScores(): void {
+  scoreGeneration++;
+  seen.clear();
+  scoreFailures.clear();
+  queue.length = 0;
+  scoreRetryAt = 0;
+  scanErrorNotified = false;
+  if (flushTimer !== undefined) { clearTimeout(flushTimer); flushTimer = undefined; }
+  for (const el of document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]')) clearPostOverlay(el);
+}
+
+function rescan() {
+  if (!enabled) { toast("Add your Anthropic key in the Goobi panel to enable scanning."); return; }
+  if (paused) return; // a paused copilot doesn't scan, even on an explicit rescan
+  scoreCalls = 0;        // user explicitly asked for more — reset the guard
+  scanCapNotified = false;
+  manualScanUntil = Date.now() + 2 * 60_000; // an explicit ask overrides the ease-off scan pause for one short window
+  resetFeedScores();     // re-evaluate the visible feed; discard older in-flight results
+  toast("Rescanning the page for reply spots…");
+  touchGoobi();
+  goobiSearchUntil = Date.now() + 2200; // Goobi perks up + looks around
+  renderDock();
+  setTimeout(() => { if (Date.now() >= goobiSearchUntil) renderDock(); }, 2300); // settle his mood after
+  scan();
+}
+
+function clearReplyQueue(): void {
+  opps.clear();
+  toast("Cleared the reply queue.");
+  renderDock();
+}
+
+/* ---------- niche discovery (Twttr search → scored opportunities) ---------- */
+
+let findingSpots = false;
+type FindSpotsMode = "niche" | "fresh-reach";
+const freshReachCheckedAt = new Map<string, number>();
+const freshReachFailedAt = new Map<string, number>();
+const FRESH_REACH_FAILURE_BACKOFF_MS = 10 * 60_000;
+let freshReachWatchStore: FreshReachWatchStore = { ownerHandle: "", entries: [] };
+let freshReachWatchAdding = false;
+let freshReachWatchMsg = "";
+/** Canonical X handle key: no leading @, trimmed, lowercase. */
+export function normalizeWatchHandle(value: string): string { return value.replace(/^@+/, "").trim().toLowerCase(); }
+function normalizeFreshReachWatchStore(value: unknown, ownerHandle: string): FreshReachWatchStore {
+  const owner = normalizeWatchHandle(ownerHandle);
+  const raw = value && typeof value === "object" ? value as Partial<FreshReachWatchStore> : {};
+  if (!owner || (raw.ownerHandle && normalizeWatchHandle(raw.ownerHandle) !== owner)) return { ownerHandle: owner, entries: [] };
+  const byHandle = new Map<string, FreshReachWatchEntry>();
+  for (const item of Array.isArray(raw.entries) ? raw.entries : []) {
+    const handle = normalizeWatchHandle(item?.handle || "");
+    if (!/^[a-z0-9_]{1,15}$/.test(handle) || !Number.isFinite(item?.followers) || item.followers <= 0) continue;
+    const clean: FreshReachWatchEntry = {
+      handle, followers: Math.round(item.followers), addedAt: Number.isFinite(item.addedAt) && item.addedAt > 0 ? item.addedAt : Date.now(),
+      lastCheckedAt: Number.isFinite(item.lastCheckedAt) && (item.lastCheckedAt ?? 0) > 0 ? item.lastCheckedAt : undefined,
+      checks: Number.isFinite(item.checks) && (item.checks ?? 0) > 0 ? Math.floor(item.checks!) : undefined,
+      strongOpenings: Number.isFinite(item.strongOpenings) && (item.strongOpenings ?? 0) > 0 ? Math.floor(item.strongOpenings!) : undefined,
+      openingPostIds: Array.isArray(item.openingPostIds) ? [...new Set(item.openingPostIds.filter((id) => typeof id === "string" && /^\d{5,30}$/.test(id)))].slice(-20) : undefined,
+    };
+    const previous = byHandle.get(handle);
+    if (!previous || clean.addedAt > previous.addedAt) byHandle.set(handle, clean);
+  }
+  return { ownerHandle: owner, entries: [...byHandle.values()].sort((a, b) => a.addedAt - b.addedAt).slice(0, FRESH_REACH_WATCHLIST_MAX) };
+}
+function persistFreshReachWatchlist(): void { safeSet({ [CONFIG.X_FRESH_REACH_WATCHLIST_KEY]: freshReachWatchStore }); }
+function watchEntry(handle: string): FreshReachWatchEntry | undefined {
+  const key = normalizeWatchHandle(handle);
+  return freshReachWatchStore.entries.find((entry) => entry.handle === key);
+}
+interface FreshReachRunReceipt {
+  id: string; at: number; state: "searching" | "complete" | "failed";
+  accountsSelected: number; accountsChecked: number; accountFailures: number;
+  latestOriginals: number; directOriginals: number; originals: number;
+  eligible: number; contentScored: number; added: number;
+  providerCalls: number; cacheHits: number;
+  breakoutCandidates: number; majorCandidates: number;
+  addedBreakouts: number; addedMajor: number;
+  budgetLimited: boolean; bestOpening?: number; accountsDiscovered: number;
+  radarSize: number; massiveSaved: number; shortlistSize: number;
+  massiveChecked: number; shortlistChecked: number; watchlistChecked: number; note?: string;
+}
+let lastFreshReachRun: FreshReachRunReceipt | undefined;
+function failFreshReachRun(runId: string, note: string): void {
+  if (!runId || lastFreshReachRun?.id !== runId) return;
+  lastFreshReachRun.state = "failed";
+  lastFreshReachRun.note = note;
+}
+const freshReachRunId = (): string => `${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 8)}`;
+const freshReachCounterActor = `tab.${Date.now().toString(36)}.${Math.random().toString(36).slice(2, 10)}`;
+let freshReachExploreIndex = 0;
+
+function recordHeavyHitterOpening(entry: HeavyHitterEntry, postId: string): boolean {
+  const recent = [...new Set(entry.openingPostIds ?? [])];
+  const events = new Set(entry.openingEventIds ?? []);
+  if (!postId || recent.includes(postId) || events.has(postId)) return false;
+  const base = entry.openingBaseCount ?? Math.max(entry.strongOpenings ?? 0, recent.length);
+  events.add(postId);
+  entry.openingBaseCount = base;
+  entry.openingEventIds = [...events];
+  entry.openingPostIds = [...recent, postId].slice(-20);
+  entry.strongOpenings = base + events.size;
+  return true;
+}
+
+function nextFreshReachExploreQuery(niche: string): string {
+  const focused = nicheSearchQuery(niche);
+  // The focused Top query is already fetched on every hunt. Skip it in the rotating exploration
+  // lane so the very first click also expands into a distinct broad/focused account pool.
+  const choices = freshReachExplorationQueries(niche).filter((query) => query !== focused);
+  if (!choices.length) return nicheSearchQuery(niche);
+  const query = choices[freshReachExploreIndex % choices.length];
+  freshReachExploreIndex++;
+  return query;
+}
+
+/** The compact user-specific massive-account keep-list, derived from settled reply views. */
+export function currentFreshReachShortlist(): FreshReachShortlistAccount[] {
+  return freshReachShortlist(replyLog.sent, myFollowers);
+}
+
+function freshAccountSource(handle: string): FreshReachEvidence["accountSource"] {
+  const key = handle.replace(/^@+/, "").toLowerCase();
+  if (watchEntry(key)) return "watchlist";
+  if (targetStore.targets.some((target) => target.handle.toLowerCase() === key)) return "tracked";
+  if (heavyHitters.has(key)) return "heavy-hitter";
+  return "latest";
+}
+
+/** Build a discovery-qualified account pool from the user's targets, persisted focused/broad Top
+ * searches, and authors active in this niche Latest result. General feed authors are absent. */
+function freshReachAccountPool(latest: readonly TwttrTweet[]): FreshReachAccount[] {
+  const now = Date.now();
+  const measuredAccounts = aggregateAccounts(replyLog.sent, now);
+  const shortlist = syncFreshReachShortlistIntoRadar(); // also expires old winner flags before selection
+  for (const [handle, heavy] of heavyHitters) {
+    if (!heavy.at || now - heavy.at >= HEAVY_HITTER_TTL_MS) heavyHitters.delete(handle);
+  }
+  const pool = new Map<string, FreshReachAccount>();
+  const merge = (account: FreshReachAccount): void => {
+    const handle = normalizeWatchHandle(account.handle);
+    if (!/^[a-z0-9_]{1,15}$/.test(handle) || (selfHandle && handle === selfHandle.toLowerCase())) return;
+    const previous = pool.get(handle);
+    pool.set(handle, {
+      handle,
+      followers: account.followers ?? previous?.followers,
+      engagementRate: account.engagementRate ?? previous?.engagementRate,
+      distributionScore: Math.max(account.distributionScore ?? 0, previous?.distributionScore ?? 0) || undefined,
+      peakViews: Math.max(account.peakViews ?? 0, previous?.peakViews ?? 0) || undefined,
+      peakEngagements: Math.max(account.peakEngagements ?? 0, previous?.peakEngagements ?? 0) || undefined,
+      tracked: Boolean(account.tracked || previous?.tracked),
+      watchlisted: Boolean(account.watchlisted || previous?.watchlisted),
+      activeInLatest: Boolean(account.activeInLatest || previous?.activeInLatest),
+      lastReplyAt: Math.max(account.lastReplyAt ?? 0, previous?.lastReplyAt ?? 0) || undefined,
+      lastCheckedAt: Math.max(account.lastCheckedAt ?? 0, previous?.lastCheckedAt ?? 0) || undefined,
+      checks: Math.max(account.checks ?? 0, previous?.checks ?? 0) || undefined,
+      strongOpenings: Math.max(account.strongOpenings ?? 0, previous?.strongOpenings ?? 0) || undefined,
+      shortlisted: Boolean(account.shortlisted || previous?.shortlisted),
+      replyViewOutcomes: Math.max(account.replyViewOutcomes ?? 0, previous?.replyViewOutcomes ?? 0) || undefined,
+      replyViewScore: Math.max(account.replyViewScore ?? 0, previous?.replyViewScore ?? 0) || undefined,
+      bestReplyViews: Math.max(account.bestReplyViews ?? 0, previous?.bestReplyViews ?? 0) || undefined,
+      discoveredAt: account.discoveredAt && previous?.discoveredAt ? Math.min(account.discoveredAt, previous.discoveredAt) : (account.discoveredAt ?? previous?.discoveredAt),
+      measuredValue: account.measuredValue ?? previous?.measuredValue,
+    });
+  };
+  for (const entry of freshReachWatchStore.entries) merge({
+    handle: entry.handle,
+    followers: entry.followers,
+    watchlisted: true,
+    lastReplyAt: replyLog.authors[entry.handle],
+    lastCheckedAt: Math.max(entry.lastCheckedAt ?? 0, freshReachCheckedAt.get(entry.handle) ?? 0) || undefined,
+    checks: entry.checks,
+    strongOpenings: entry.strongOpenings,
+    measuredValue: learnedMultForHandle(entry.handle, measuredAccounts),
+  });
+  for (const target of targetStore.targets) merge({
+    handle: target.handle,
+    followers: target.followers,
+    tracked: true,
+    lastReplyAt: replyLog.authors[target.handle.toLowerCase()],
+    lastCheckedAt: Math.max(target.lastPolledAt ?? 0, freshReachCheckedAt.get(target.handle.toLowerCase()) ?? 0) || undefined,
+    measuredValue: learnedMultForHandle(target.handle, measuredAccounts),
+  });
+  for (const winner of shortlist) merge({
+    handle: winner.handle,
+    followers: winner.followers,
+    shortlisted: true,
+    replyViewOutcomes: winner.outcomes,
+    replyViewScore: winner.replyViewScore,
+    bestReplyViews: winner.bestReplyViews,
+    lastReplyAt: replyLog.authors[winner.handle],
+    lastCheckedAt: Math.max(heavyHitters.get(winner.handle)?.lastCheckedAt ?? 0, freshReachCheckedAt.get(winner.handle) ?? 0) || undefined,
+  });
+  for (const [handle, heavy] of heavyHitters) merge({
+    handle,
+    followers: heavy.followers,
+    engagementRate: heavy.engRate,
+    distributionScore: decayFreshReachEvidence(heavy.distributionScore, heavy.distributionObservedAt ?? heavy.lastSeenAt ?? heavy.discoveredAt, now),
+    peakViews: decayFreshReachMetric(heavy.peakViews, heavy.peakViewsObservedAt ?? heavy.lastSeenAt ?? heavy.discoveredAt, now),
+    peakEngagements: decayFreshReachMetric(heavy.peakEngagements, heavy.peakEngagementsObservedAt ?? heavy.lastSeenAt ?? heavy.discoveredAt, now),
+    lastReplyAt: replyLog.authors[handle],
+    lastCheckedAt: Math.max(heavy.lastCheckedAt ?? 0, freshReachCheckedAt.get(handle) ?? 0) || undefined,
+    checks: heavy.checks,
+    strongOpenings: heavy.strongOpenings,
+    shortlisted: heavy.shortlisted,
+    replyViewOutcomes: heavy.replyViewOutcomes,
+    replyViewScore: heavy.replyViewScore,
+    bestReplyViews: heavy.bestReplyViews,
+    discoveredAt: heavy.discoveredAt,
+    measuredValue: learnedMultForHandle(handle, measuredAccounts),
+  });
+  for (const post of latest) {
+    const signals = freshReachPostSignals(post, now);
+    merge({
+      handle: post.author,
+      followers: post.followers,
+      activeInLatest: true,
+      distributionScore: signals.distributionScore,
+      peakViews: post.views,
+      peakEngagements: signals.engagements,
+      lastReplyAt: replyLog.authors[post.author.toLowerCase()],
+      lastCheckedAt: freshReachCheckedAt.get(post.author.toLowerCase()),
+      measuredValue: learnedMultForHandle(post.author, measuredAccounts),
+    });
+  }
+  return [...pool.values()].filter((account) => {
+    const failedAt = freshReachFailedAt.get(account.handle.toLowerCase());
+    return !failedAt || now - failedAt >= FRESH_REACH_FAILURE_BACKOFF_MS;
+  });
+}
+
+interface FreshReachAuthorHunt {
+  posts: TwttrTweet[];
+  /** Authors backed by a new provider read in this run; cached rows cannot earn new yield credit. */
+  networkCheckedAuthors: string[];
+  selected: number; attempted: number; checked: number; failed: number;
+  massiveChecked: number; shortlistChecked: number; watchlistChecked: number;
+  providerCalls: number; cacheHits: number; budgetLimited: boolean;
+  providerStatus?: number; providerError?: string;
+}
+export interface TwttrGetResponse {
+  ok?: boolean; status?: number; data?: unknown; error?: string;
+  cached?: boolean; network?: boolean; networkAttempts?: number;
+  cachedAt?: number; cacheAgeMs?: number;
+  queuedMs?: number; queueDepth?: number; ratePerSecond?: number; rateRetries?: number;
+}
+interface FreshReachAuthorResult {
+  ok: boolean; handle: string; account: FreshReachAccount;
+  tracked?: Target; fromCache: boolean; network: boolean;
+  cachedAt?: number;
+  networkAttempts: number;
+  budget: boolean; providerBlocked: boolean; status?: number; error?: string;
+  tweets: TwttrTweet[];
+}
+
+/** Check a bounded account set directly. The provider does not honor a batched OR-from query, so
+ * this uses small per-handle searches with limited concurrency; the governor caches each query for
+ * 12 minutes and enforces local plus provider-reported budget limits. Tracked-account results also refresh Targets. */
+async function fetchFreshReachAuthorPosts(accounts: readonly FreshReachAccount[]): Promise<FreshReachAuthorHunt> {
+  const posts: TwttrTweet[] = [];
+  const networkCheckedAuthors = new Set<string>();
+  let attempted = 0, checked = 0, failed = 0, providerCalls = 0, cacheHits = 0;
+  let massiveChecked = 0, shortlistChecked = 0, watchlistChecked = 0, budgetLimited = false, targetsChanged = false;
+  let providerStatus: number | undefined, providerError: string | undefined;
+  for (let i = 0; i < accounts.length; i += FRESH_REACH_ACCOUNT_CONCURRENCY) {
+    const batch = accounts.slice(i, i + FRESH_REACH_ACCOUNT_CONCURRENCY);
+    attempted += batch.length;
+    const results = await Promise.all(batch.map(async (account): Promise<FreshReachAuthorResult> => {
+      const handle = normalizeWatchHandle(account.handle);
+      const tracked = targetStore.targets.find((target) => target.handle.toLowerCase() === handle);
+      const cached = tracked ? targetPosts.get(tracked.handle) : undefined;
+      if (cached?.id && tracked?.lastPolledAt && Date.now() - tracked.lastPolledAt < TARGET_POLL_TTL_MS) {
+        return { ok: true, handle, account, tracked, fromCache: true, network: false, cachedAt: tracked.lastPolledAt, networkAttempts: 0, budget: false, providerBlocked: false, tweets: [{
+          ...cached, followers: account.followers, isReply: false, observedAt: tracked.lastPolledAt,
+        } satisfies TwttrTweet] };
+      }
+      const response = await send<TwttrGetResponse>({
+        type: "TWTTR_GET", path: "search-v3", query: { type: "Latest", count: "10", query: `from:${handle}` }, intent: true,
+      });
+      const error = response?.error;
+      const status = response?.status;
+      const budget = !!error?.startsWith("budget-");
+      const providerBlocked = budget || error === "no-twttr-config" || !!error?.startsWith("provider-backoff")
+        || [0, 401, 402, 403, 429].includes(status ?? -1) || (status ?? 0) >= 500;
+      if (!response?.ok) {
+        // A malformed/unknown handle may deserve a short per-account backoff. Provider-wide auth,
+        // quota, rate, timeout, and outage failures must not poison all 24 saved accounts.
+        if (!providerBlocked && status != null && status >= 400 && status < 500) freshReachFailedAt.set(handle, Date.now());
+        return {
+          ok: false, handle, account, tracked, fromCache: false,
+          network: response?.network === true, networkAttempts: response?.networkAttempts ?? (response?.network ? 1 : 0), budget, providerBlocked, status, error,
+          tweets: [],
+        };
+      }
+      freshReachFailedAt.delete(handle);
+      const tweets = parseTimelineTweets(response.data)
+        .filter((post) => !post.isReply && post.text && post.author.toLowerCase() === handle)
+        .sort((a, b) => (b.postedAt ?? 0) - (a.postedAt ?? 0))
+        .slice(0, 3)
+        .map((post) => ({ ...post, followers: post.followers ?? account.followers, observedAt: response.cachedAt ?? Date.now() }));
+      return {
+        ok: true, handle, account, tracked, fromCache: response?.cached === true,
+        cachedAt: response.cachedAt,
+        network: response?.network === true, networkAttempts: response?.networkAttempts ?? (response?.network ? 1 : 0), budget: false, providerBlocked: false,
+        status, error, tweets,
+      };
+    }));
+    for (const result of results) {
+      providerCalls += result.networkAttempts;
+      if (result.fromCache) cacheHits++;
+      if (result.budget) budgetLimited = true;
+      if (!result.ok) {
+        failed++;
+        if (result.providerBlocked && !providerError) {
+          providerStatus = result.status;
+          providerError = result.error;
+        }
+        continue;
+      }
+      checked++;
+      if (isMassiveFreshReachAccount(result.account.followers, myFollowers)) massiveChecked++;
+      if (result.account.shortlisted) shortlistChecked++;
+      if (result.account.watchlisted) watchlistChecked++;
+      const checkedAt = result.cachedAt ?? Date.now();
+      freshReachCheckedAt.set(result.handle, checkedAt);
+      posts.push(...result.tweets);
+      if (!result.fromCache) networkCheckedAuthors.add(result.handle);
+      const watched = watchEntry(result.handle);
+      if (watched && !result.fromCache) {
+        watched.lastCheckedAt = checkedAt;
+        watched.checks = (watched.checks ?? 0) + 1;
+        watched.followers = result.tweets[0]?.followers ?? watched.followers;
+        persistFreshReachWatchlist();
+      }
+      const radar = heavyHitters.get(result.handle);
+      if (radar && !result.fromCache) {
+        radar.lastCheckedAt = checkedAt;
+        radar.checkCounts = incrementFreshReachCounter(radar.checkCounts, freshReachCounterActor, radar.checks ?? 0);
+        radar.checks = freshReachCounterTotal(radar.checkCounts);
+        radar.latestPostId = result.tweets[0]?.id ?? radar.latestPostId;
+        radar.at = checkedAt; // an explicit successful radar check keeps the saved account alive
+        schedulePersistReach();
+      }
+      if (result.tracked && !result.fromCache) {
+        const newest = result.tweets[0];
+        result.tracked.lastPolledAt = checkedAt;
+        if (newest?.id) result.tracked.lastFreshPostId = newest.id;
+        targetPosts.set(result.tracked.handle, newest ? {
+          id: newest.id, text: newest.text, context: newest.context, postedAt: newest.postedAt, observedAt: newest.observedAt, author: newest.author,
+          replies: newest.replies, likes: newest.likes, reposts: newest.reposts, quotes: newest.quotes, views: newest.views,
+        } : { id: "", text: "", observedAt: checkedAt, author: result.tracked.handle });
+        targetsChanged = true;
+      }
+    }
+    // Provider-wide failures make every remaining URL fail identically. Preserve quota and report
+    // the partial scan honestly instead of burning through another three batches of circuit hits.
+    if (results.some((result) => result.providerBlocked)) break;
+  }
+  if (targetsChanged) persistTargets();
+  return {
+    posts, networkCheckedAuthors: [...networkCheckedAuthors], selected: accounts.length, attempted, checked, failed,
+    massiveChecked, shortlistChecked, watchlistChecked,
+    providerCalls, cacheHits, budgetLimited, providerStatus, providerError,
+  };
+}
+/** Search X (via the Twttr API) for fresh posts in the user's niche, score them
+ *  with the same Claude scorer the feed uses, and drop the worthwhile ones into
+ *  the dock. These are OFF the current page, so the typing guide opens the exact
+ *  post without touching its Reply control or composer. */
+async function findSpots(mode: FindSpotsMode = "niche") {
+  if (findingSpots || paused || invalidated || !contextOK()) return;
+  const generation = scoreGeneration;
+  const account = getSelf();
+  const current = () => generation === scoreGeneration && account === getSelf() && enabled && !paused && !invalidated && contextOK();
+  if (!enabled) { toast("Add your Anthropic key in the Goobi panel to score posts."); return; }
+  const q = xNiche.trim();
+  if (!q) { toast("Set your niche in the Goobi panel so it knows what to search for."); return; }
+  if (mode === "fresh-reach" && !myFollowers) {
+    toast("Set your X handle in the Goobi panel first so Fresh Reach can compare practical and massive account opportunities.");
+    return;
+  }
+  const runId = mode === "fresh-reach" ? freshReachRunId() : "";
+  if (mode === "fresh-reach") lastFreshReachRun = {
+    id: runId, at: Date.now(), state: "searching",
+    accountsSelected: 0, accountsChecked: 0, accountFailures: 0,
+    latestOriginals: 0, directOriginals: 0, originals: 0,
+    eligible: 0, contentScored: 0, added: 0,
+    providerCalls: 0, cacheHits: 0, budgetLimited: false,
+    breakoutCandidates: 0, majorCandidates: 0, addedBreakouts: 0, addedMajor: 0,
+    accountsDiscovered: 0, radarSize: heavyHitters.size,
+    massiveSaved: [...heavyHitters.values()].filter((entry) => isMassiveFreshReachAccount(entry.followers, myFollowers)).length,
+    shortlistSize: currentFreshReachShortlist().length, massiveChecked: 0, shortlistChecked: 0, watchlistChecked: 0,
+  };
+  findingSpots = true;
+  renderDock();
+  toast(mode === "fresh-reach"
+    ? "Hunting proven breakout distribution and unusually early openings on major accounts…"
+    : "Searching X for fresh posts in your niche…");
+  try {
+    // Every explicit Fresh click expands the saved account radar with two rotating, operator-free
+    // Top queries plus the focused lens while Latest searches current posts. The governor/cache
+    // still owns actual provider-rate and billing-cycle boundaries.
+    const radarBefore = heavyHitters.size;
+    const explorationQueries = mode === "fresh-reach"
+      ? Array.from({ length: Math.max(0, FRESH_REACH_TOP_LENSES - 1) }, () => nextFreshReachExploreQuery(q))
+      : [];
+    const heavyRefresh = mode === "fresh-reach"
+      ? findHeavyHitters(true, [nicheSearchQuery(q), ...explorationQueries])
+      : Promise.resolve({ discovered: 0, total: heavyHitters.size, budgetLimited: false, providerCalls: 0, cacheHits: 0 });
+    const [search, radarRefresh] = await Promise.all([
+      send<TwttrGetResponse>({
+        type: "TWTTR_GET", path: "search-v3", query: { type: "Latest", count: mode === "fresh-reach" ? "50" : "30", query: nicheSearchQuery(q) }, intent: true, // OR the topics so it matches ANY, not ALL keywords (intent clause dropped)
+      }),
+      heavyRefresh,
+    ]);
+    if (mode === "fresh-reach" && lastFreshReachRun?.id === runId) Object.assign(lastFreshReachRun, {
+      providerCalls: (search?.networkAttempts ?? (search?.network ? 1 : 0)) + radarRefresh.providerCalls,
+      cacheHits: (search?.cached ? 1 : 0) + radarRefresh.cacheHits,
+      budgetLimited: radarRefresh.budgetLimited || !!search?.error?.startsWith("budget-"),
+      accountsDiscovered: Math.max(radarRefresh.discovered, heavyHitters.size - radarBefore),
+      radarSize: heavyHitters.size,
+    });
+    if (search?.error === "no-twttr-config") {
+      twttrUnconfigured = true;
+      failFreshReachRun(runId, "Add your RapidAPI key in the Goobi panel to run the data search.");
+      toast("Add your RapidAPI key in the Goobi panel to find spots.");
+      return;
+    }
+    if (search?.error?.startsWith("budget-")) {
+      failFreshReachRun(runId, "The local/provider X-data safety budget paused this hunt. Check RapidAPI for the billing-cycle reset.");
+      toast("The local/provider X-data safety budget is nearly used — Find spots is paused. Check RapidAPI for the billing-cycle reset.");
+      return;
+    }
+    let latestUnavailable = false;
+    if (!search?.ok) {
+      const s = search?.status;
+      const querySpecificFailure = search?.error === "endpoint-disabled" || (s != null && s >= 400 && s < 500 && ![401, 402, 403, 429].includes(s));
+      const hasSavedAccounts = mode === "fresh-reach"
+        && (freshReachWatchStore.entries.length > 0 || targetStore.targets.length > 0 || heavyHitters.size > 0 || currentFreshReachShortlist().length > 0);
+      if (querySpecificFailure && hasSavedAccounts) {
+        latestUnavailable = true;
+        if (lastFreshReachRun?.id === runId) lastFreshReachRun.note = `Latest unavailable${s ? ` (HTTP ${s})` : ""}; checked saved accounts only.`;
+        toast(`Latest search failed${s ? ` (HTTP ${s})` : ""}; checking your saved Fresh Reach accounts directly instead.`);
+      } else {
+        const why = search?.error === "endpoint-disabled" ? "This plan excludes keyword search. Try your X feed or a saved account." : s === 401 || s === 402 || s === 403
+          ? "Key invalid or not subscribed to twitter241 on RapidAPI."
+          : s === 429 ? "RapidAPI rate limit reached; wait for the provider reset."
+            : "Check your RapidAPI key and provider status in the popup.";
+        const failure = `X search failed${s ? ` (HTTP ${s})` : ""}. ${why}${search?.error ? ` Provider: ${search.error}` : ""}`;
+        failFreshReachRun(runId, failure);
+        toast(failure);
+        return;
+      }
+    }
+    if (!selfHandle) selfHandle = getSelf();
+    const latestObservedAt = search?.cachedAt ?? Date.now();
+    let originals: TwttrTweet[] = pickDiscoveryTweets(latestUnavailable ? undefined : search?.data, mode === "fresh-reach" ? 50 : 18)
+      .map((post) => ({ ...post, observedAt: latestObservedAt }))
+      .filter((t) => !selfHandle || t.author.toLowerCase() !== selfHandle);
+    const latestOriginals = originals.length;
+    let freshHunt: FreshReachAuthorHunt = {
+      posts: [], networkCheckedAuthors: [], selected: 0, attempted: 0, checked: 0, failed: 0,
+      massiveChecked: 0, shortlistChecked: 0, watchlistChecked: 0,
+      providerCalls: 0, cacheHits: 0, budgetLimited: false,
+    };
+    const directlyCheckedAuthors = new Set<string>();
+    const openingCreditAuthors = new Set<string>();
+    const accountPriorityByHandle = new Map<string, number>();
+    if (mode === "fresh-reach") {
+      captureFreshRadarTweets(originals, "latest");
+      const pool = freshReachAccountPool(originals);
+      const rankedAccounts = pickFreshReachAccounts(pool, myFollowers, Date.now(), pool.length);
+      for (const candidate of rankedAccounts) accountPriorityByHandle.set(candidate.account.handle.toLowerCase(), candidate.priority);
+      // A broad Latest result that already gives us an eligible original is useful now. Do not pay
+      // for an author-specific duplicate check; spend the 24 direct slots on accounts Latest missed.
+      const covered = new Set(pickFreshReachCandidates(
+        originals, myFollowers, Date.now(), replyLog.authors, originals.length,
+      ).map((candidate) => candidate.post.author.toLowerCase()));
+      const accounts = rankedAccounts
+        .filter((candidate) => !covered.has(candidate.account.handle.toLowerCase()))
+        .slice(0, FRESH_REACH_ACCOUNT_CHECKS)
+        .map((candidate) => candidate.account);
+      freshHunt = await fetchFreshReachAuthorPosts(accounts);
+      for (const post of freshHunt.posts) directlyCheckedAuthors.add(post.author.toLowerCase());
+      for (const handle of freshHunt.networkCheckedAuthors) openingCreditAuthors.add(handle);
+      // Direct reads are the freshest evidence about saved/watchlisted accounts. Fold their public
+      // metrics back into the radar instead of letting an old Top-search peak live indefinitely.
+      captureFreshRadarTweets(freshHunt.posts, "latest");
+      const byId = new Map<string, TwttrTweet>();
+      for (const post of [...originals, ...freshHunt.posts]) {
+        if (!selfHandle || post.author.toLowerCase() !== selfHandle) byId.set(post.id, post);
+      }
+      originals = [...byId.values()];
+    }
+    // Refreshing and content scoring are separate. Already-reviewed high-opportunity posts must not
+    // consume the 36 model slots and hide a new #37; practical and massive accounts each retain a
+    // bounded recall lane until Claude judges actual contribution quality.
+    const novelOriginals = originals.filter((post) => !opps.has(post.id) && !seen.has(post.id));
+    const allLiveFreshCandidates = mode === "fresh-reach"
+      ? pickFreshReachCandidates(originals, myFollowers, Date.now(), replyLog.authors, originals.length, 2)
+      : [];
+    const freshCandidates = mode === "fresh-reach"
+      ? pickFreshReachContentCandidates(novelOriginals, myFollowers, Date.now(), replyLog.authors, FRESH_REACH_CONTENT_CANDIDATES, 2)
+      : [];
+    const discovered = mode === "fresh-reach" ? freshCandidates.map((candidate) => candidate.post) : originals;
+    const liveEvidenceById = new Map<string, FreshReachEvidence>();
+    const observedAt = Date.now();
+    const evidenceCandidates = new Map([...allLiveFreshCandidates, ...freshCandidates].map((candidate) => [candidate.post.id, candidate]));
+    for (const candidate of evidenceCandidates.values()) {
+      const previous = opps.get(candidate.post.id)?.freshReach;
+      liveEvidenceById.set(candidate.post.id, {
+        runId, discoveredAt: previous?.discoveredAt ?? observedAt, observedAt: candidate.post.observedAt ?? observedAt,
+        expiresAt: (candidate.post.postedAt ?? observedAt) + FRESH_REACH_MAX_AGE_MS,
+        repliesObserved: candidate.post.replies!, sizeMultiple: candidate.sizeMultiple,
+        accountSource: freshAccountSource(candidate.post.author),
+        accountPriority: accountPriorityByHandle.get(candidate.post.author.toLowerCase()) ?? 0,
+        observedOpportunity: candidate.opportunity, contentFit: opps.get(candidate.post.id)?.score ?? 0, kind: candidate.kind,
+        viewsObserved: candidate.post.views,
+        engagementsObserved: candidate.signals.engagements,
+        viewsPerMinute: candidate.signals.viewsPerMinute,
+        engagementsPerMinute: candidate.signals.engagementsPerMinute,
+        distributionScore: candidate.signals.distributionScore,
+      });
+    }
+    const evidenceById = new Map(freshCandidates.map((candidate) => [candidate.post.id, liveEvidenceById.get(candidate.post.id)!]));
+    if (mode === "fresh-reach" && lastFreshReachRun?.id === runId) Object.assign(lastFreshReachRun, {
+      state: "complete",
+      accountsSelected: freshHunt.selected, accountsChecked: freshHunt.checked, accountFailures: freshHunt.failed,
+      latestOriginals, directOriginals: freshHunt.posts.length, originals: originals.length,
+      eligible: allLiveFreshCandidates.length, budgetLimited: freshHunt.budgetLimited || radarRefresh.budgetLimited,
+      providerCalls: (search?.networkAttempts ?? (search?.network ? 1 : 0)) + radarRefresh.providerCalls + freshHunt.providerCalls,
+      cacheHits: (search?.cached ? 1 : 0) + radarRefresh.cacheHits + freshHunt.cacheHits,
+      breakoutCandidates: allLiveFreshCandidates.filter((candidate) => candidate.kind === "breakout").length,
+      majorCandidates: allLiveFreshCandidates.filter((candidate) => candidate.kind === "major-early").length,
+      accountsDiscovered: Math.max(radarRefresh.discovered, heavyHitters.size - radarBefore),
+      radarSize: heavyHitters.size,
+      massiveSaved: [...heavyHitters.values()].filter((entry) => isMassiveFreshReachAccount(entry.followers, myFollowers)).length,
+      shortlistSize: currentFreshReachShortlist().length,
+      massiveChecked: freshHunt.massiveChecked,
+      shortlistChecked: freshHunt.shortlistChecked,
+      watchlistChecked: freshHunt.watchlistChecked,
+      note: latestUnavailable
+        ? lastFreshReachRun.note
+        : freshHunt.providerError
+          ? `Direct checks stopped early${freshHunt.providerStatus ? ` (HTTP ${freshHunt.providerStatus})` : ""}; broad search results were still reviewed.`
+          : undefined,
+    });
+    // Refresh every returned original before applying the strict Fresh screen. A post that crossed
+    // the age/reply boundary must lose its live Fresh claim instead of keeping stale metrics merely
+    // because it no longer appears in `discovered`.
+    const observed = mode === "fresh-reach" ? originals : discovered;
+    let refreshed = 0;
+    observeOpportunityTweets(observed);
+    for (const t of observed) {
+      const existing = opps.get(t.id);
+      if (!existing) continue;
+      const nextMetrics = {
+        postedAt: t.postedAt ?? existing.postedAt, likes: t.likes ?? existing.likes,
+        replies: t.replies ?? existing.replies, reposts: t.reposts ?? existing.reposts,
+        quotes: t.quotes ?? existing.quotes, views: t.views ?? existing.views, followers: t.followers ?? existing.followers,
+      };
+      if (nextMetrics.postedAt !== existing.postedAt || nextMetrics.likes !== existing.likes
+        || nextMetrics.replies !== existing.replies || nextMetrics.reposts !== existing.reposts
+        || nextMetrics.quotes !== existing.quotes || nextMetrics.views !== existing.views || nextMetrics.followers !== existing.followers) refreshed++;
+      Object.assign(existing, nextMetrics);
+      if (mode === "fresh-reach" && freshReachCandidate(t, myFollowers, Date.now(), replyLog.authors[t.author.toLowerCase()])) {
+        existing.source = "fresh-reach"; // provenance remains manual-only; live eligibility is rechecked at display/draft time
+        const evidence = liveEvidenceById.get(t.id);
+        if (evidence) existing.freshReach = { ...evidence, contentFit: existing.score };
+      }
+    }
+    if (!discovered.length) {
+      toast(mode === "fresh-reach"
+        ? allLiveFreshCandidates.length
+          ? `Refreshed ${allLiveFreshCandidates.length} live ${allLiveFreshCandidates.length === 1 ? "opening" : "openings"}; all were already reviewed. No new match this time.`
+          : `Reviewed ${originals.length} unique originals from ${freshHunt.checked}/${freshHunt.selected} returned accounts${latestUnavailable ? "" : " plus Latest"}. None passed the just-posted, uncrowded live gate${freshHunt.budgetLimited ? " — the data budget limited some account checks" : ""}.`
+        : "X returned no usable posts for this niche right now.");
+      return;
+    }
+    const found = discovered.filter((t) => !opps.has(t.id) && !seen.has(t.id));
+    if (!found.length) {
+      const rising = discovered.filter((t) => opps.has(t.id) && t.postedAt != null && Date.now() - t.postedAt <= 2 * HOUR_MS && slotOdds(t.replies) > 0.45 && (opportunityMomentum(t.id)?.score ?? 0) >= 0.25).length;
+      toast(refreshed
+        ? `Refreshed ${refreshed} ${refreshed === 1 ? "spot" : "spots"}${rising ? ` · ${rising} picking up` : ""}. No new matches this time.`
+        : `${discovered.length} ${discovered.length === 1 ? "post passed" : "posts passed"} the live gate; all were already reviewed.`);
+      return;
+    }
+    if (mode === "fresh-reach" && lastFreshReachRun?.id === runId) lastFreshReachRun.contentScored = found.length;
+    if (!current()) return;
+    const posts = found.map((t, i) => ({ i, author: t.author, text: t.text.slice(0, 400), context: t.context?.slice(0, 320) }));
+    // Bounded 12-row model calls preserve response completeness at the 36-post deep-scan ceiling;
+    // one 1,536-token JSON response can truncate before returning every row. Indices stay global.
+    const scoreBatches = Array.from({ length: Math.ceil(posts.length / 12) }, (_, i) => posts.slice(i * 12, i * 12 + 12));
+    const scoreResponses = await Promise.all(scoreBatches.map((batch) =>
+      send<{ scores?: ScoredPost[]; error?: string }>({ type: "SCORE_POSTS", posts: batch })));
+    if (!current()) return;
+    if (scoreResponses.some((response) => response?.error === "no-key")) {
+      failFreshReachRun(runId, "The data search completed, but an Anthropic key is needed to score the candidate posts.");
+      toast("Add your Anthropic key in the Goobi panel to score posts.");
+      return;
+    }
+    if (scoreResponses.some((response, index) => !response || response.error || !hasCompleteXScores(response.scores, scoreBatches[index].map((post) => post.i)))) {
+      failFreshReachRun(runId, "The data search completed, but content scoring did not complete. Try again.");
+      toast("Couldn't score the posts — try again.");
+      return;
+    }
+    const scores = scoreResponses.flatMap((response) => response?.scores ?? []);
+    // Fresh Reach keeps only the best CONTENT × observed-opening result per author after scoring.
+    // This preserves API recall without letting one prolific account crowd the final queue.
+    const freshChosenIds = new Set<string>();
+    if (mode === "fresh-reach") {
+      const bestByAuthor = new Map<string, { id: string; opening: number }>();
+      for (const s of scores) {
+        const t = found[s.i];
+        const evidence = t ? evidenceById.get(t.id) : undefined;
+        if (!t || !evidence || !assessXContribution({ ...s, text: t.text.slice(0, 400), context: t.context?.slice(0, 320) }).eligible || !freshReachContentEligible(s)
+          || !freshReachCandidate(t, myFollowers, Date.now(), replyLog.authors[t.author.toLowerCase()])) continue;
+        const opening = freshReachOpeningScore({ contentFit: s.score, observedOpportunity: evidence.observedOpportunity, momentum: opportunityMomentum(t.id)?.score });
+        const handle = t.author.toLowerCase();
+        const previous = bestByAuthor.get(handle);
+        if (!previous || opening > previous.opening) bestByAuthor.set(handle, { id: t.id, opening });
+      }
+      for (const row of bestByAuthor.values()) freshChosenIds.add(row.id);
+    }
+    let added = 0, addedBreakouts = 0, addedMajor = 0;
+    let bestOpening = 0;
+    for (const s of scores) {
+      const t = found[s.i];
+      if (!t) continue;
+      const reason = (s.reason || "").split(/\s+/).slice(0, 6).join(" ");
+      const category = catId(s.category);
+      const products = category === "promote" && Array.isArray(s.products)
+        ? s.products.map((n) => xProducts.find((p) => p.name === n)).filter((p): p is ProductItem => !!p).slice(0, 2)
+        : undefined;
+      seen.set(t.id, { score: s.score, reason, category, products, anchor: s.anchor, replyMove: s.replyMove, replyBrief: s.replyBrief, risk: s.risk });
+      const stillEligible = mode !== "fresh-reach"
+        || !!freshReachCandidate(t, myFollowers, Date.now(), replyLog.authors[t.author.toLowerCase()]);
+      const contribution = assessXContribution({ ...s, text: t.text.slice(0, 400), context: t.context?.slice(0, 320) });
+      const contentEligible = contribution.eligible && (mode !== "fresh-reach" || freshReachContentEligible(s));
+      if (contentEligible && stillEligible && (mode !== "fresh-reach" || freshChosenIds.has(t.id))) {
+        const evidence = evidenceById.get(t.id);
+        if (evidence) {
+          evidence.contentFit = s.score;
+          evidence.openingScore = freshReachOpeningScore({
+            contentFit: s.score,
+            observedOpportunity: evidence.observedOpportunity,
+            momentum: opportunityMomentum(t.id)?.score,
+          });
+          bestOpening = Math.max(bestOpening, evidence.openingScore);
+        }
+        if (mode === "fresh-reach") {
+          if (evidence?.kind === "breakout") addedBreakouts++;
+          if (evidence?.kind === "major-early") addedMajor++;
+          const handle = t.author.toLowerCase();
+          if (directlyCheckedAuthors.has(handle) && openingCreditAuthors.has(handle)) {
+            const radar = heavyHitters.get(handle);
+            if (radar) {
+              if (recordHeavyHitterOpening(radar, t.id)) {
+                radar.at = Date.now();
+                schedulePersistReach();
+              }
+            }
+            const watched = watchEntry(handle);
+            if (watched) {
+              const history = recordFreshReachOpening(watched.openingPostIds, watched.strongOpenings, t.id);
+              if (history.added) {
+                watched.openingPostIds = history.postIds;
+                watched.strongOpenings = history.total;
+                persistFreshReachWatchlist();
+              }
+            }
+          }
+        }
+        opps.set(t.id, { id: t.id, author: t.author, text: t.text.slice(0, 400), context: t.context?.slice(0, 320), score: s.score, reason, category, products, anchor: s.anchor, replyMove: s.replyMove, replyBrief: s.replyBrief, risk: s.risk, postedAt: t.postedAt, likes: t.likes, replies: t.replies, reposts: t.reposts, quotes: t.quotes, views: t.views, avatar: t.avatar, name: t.name, followers: t.followers, source: mode === "fresh-reach" ? "fresh-reach" : "search", freshReach: evidence });
+        if (t.author && t.followers != null) {
+          const key = t.author.toLowerCase();
+          authorReach.set(key, { ...authorReach.get(key), followers: t.followers, at: Date.now(), failed: false });
+          schedulePersistReach();
+        } // search gives reach; preserve richer profile evidence if it was already fetched
+        added++;
+      }
+    }
+    if (mode === "fresh-reach" && lastFreshReachRun?.id === runId) {
+      lastFreshReachRun.added = added;
+      lastFreshReachRun.addedBreakouts = addedBreakouts;
+      lastFreshReachRun.addedMajor = addedMajor;
+      lastFreshReachRun.bestOpening = bestOpening || undefined;
+    }
+    toast(added
+      ? mode === "fresh-reach"
+        ? `Radar ${heavyHitters.size} · keep-list ${currentFreshReachShortlist().length} · found ${added} strong ${added === 1 ? "opening" : "openings"}${addedBreakouts ? ` · ${addedBreakouts} breakout` : ""}${addedMajor ? ` · ${addedMajor} major + early` : ""}${lastFreshReachRun?.accountsDiscovered ? ` · saved ${lastFreshReachRun.accountsDiscovered} new ${lastFreshReachRun.accountsDiscovered === 1 ? "account" : "accounts"}` : ""}. The best observed opening is pinned first.`
+        : `Found ${added} fresh reply ${added === 1 ? "spot" : "spots"} in your niche.`
+      : mode === "fresh-reach"
+        ? `Radar ${heavyHitters.size} · keep-list ${currentFreshReachShortlist().length}${lastFreshReachRun?.accountsDiscovered ? ` · saved ${lastFreshReachRun.accountsDiscovered} new` : ""}. Scored ${found.length} live candidates; none had a strong enough specific contribution this time.`
+        : `Checked ${discovered.length} posts. No new high-fit spots this time.`);
+  } finally {
+    if (mode === "fresh-reach" && lastFreshReachRun?.id === runId && lastFreshReachRun.state === "searching") {
+      lastFreshReachRun.state = "failed";
+      lastFreshReachRun.note = "The data search did not complete.";
+    }
+    findingSpots = false;
+    renderDock();
+  }
+}
+
+/* ---------- in-post decision overlay (idempotent; survives X re-renders) ---------- */
+
+/** Validate a model-returned category against the known angle ids. */
+function catId(id?: string): string | undefined {
+  return id && REPLY_ANGLES.some((a) => a.id === id) ? id : undefined;
+}
+/** Human label for a category id (the angle's label), or "Reply" fallback. */
+function catLabel(id?: string): string {
+  return REPLY_ANGLES.find((a) => a.id === id)?.label || "Reply";
+}
+type PostOverlayKind = "surfaced" | "passed";
+interface PostOverlayModel {
+  kind: PostOverlayKind;
+  id: string;
+  author: string;
+  reason: string;
+  category?: string;
+  score?: number;
+  done: boolean;
+  opp?: Opp;
+  recommendation?: ReplyRecommendation;
+  isReplyToOwnPost?: boolean;
+}
+
+const postOverlayModels = new WeakMap<HTMLElement, PostOverlayModel>();
+const postOriginalBorders = new WeakMap<HTMLElement, { left: string; topRadius: string; bottomRadius: string }>();
+const postOpenLayers = new WeakMap<HTMLElement, Array<{ el: HTMLElement; position: string; zIndex: string; overflow: string }>>();
+let activePostOverlay: HTMLElement | null = null;
+let postOverlayOutsideBound = false;
+
+function stopPostAction(e: Event): void { e.stopPropagation(); e.preventDefault(); }
+
+function elevateOpenPost(host: HTMLElement, article: HTMLElement): void {
+  if (postOpenLayers.has(host)) return;
+  const cell = article.closest<HTMLElement>('[data-testid="cellInnerDiv"]');
+  const layers = [...new Set([cell, article].filter((node): node is HTMLElement => !!node))].map((el) => ({
+    el, position: el.style.position, zIndex: el.style.zIndex, overflow: el.style.overflow,
+  }));
+  postOpenLayers.set(host, layers);
+  for (const layer of layers) {
+    if (getComputedStyle(layer.el).position === "static") layer.el.style.position = "relative";
+    layer.el.style.zIndex = "2147483000";
+    layer.el.style.overflow = "visible";
+  }
+}
+
+function restoreOpenPost(host: HTMLElement): void {
+  const layers = postOpenLayers.get(host); if (!layers) return;
+  for (const layer of layers) {
+    layer.el.style.position = layer.position;
+    layer.el.style.zIndex = layer.zIndex;
+    layer.el.style.overflow = layer.overflow;
+  }
+  postOpenLayers.delete(host);
+}
+
+function closePostOverlay(host?: HTMLElement | null): void {
+  const target = host || activePostOverlay;
+  if (!target) return;
+  const pop = target.querySelector<HTMLElement>("[data-tbx-pop]");
+  const pill = target.querySelector<HTMLElement>("[data-tbx-pill]");
+  if (pop && !pop.hidden) pop.hidden = true;
+  if (pill?.getAttribute("aria-expanded") !== "false") pill?.setAttribute("aria-expanded", "false");
+  restoreOpenPost(target);
+  if (activePostOverlay === target) activePostOverlay = null;
+}
+
+function clearPostOverlay(el: HTMLElement): void {
+  const badgeHost = el.querySelector<HTMLElement>("[data-tbx-badge]");
+  const addHost = el.querySelector<HTMLElement>("[data-tbx-add]");
+  if (badgeHost === activePostOverlay) closePostOverlay(badgeHost);
+  if (addHost === activePostOverlay) closePostOverlay(addHost);
+  badgeHost?.remove(); addHost?.remove();
+  postOverlayModels.delete(el);
+  const original = postOriginalBorders.get(el);
+  if (original) {
+    el.style.borderLeft = original.left;
+    el.style.borderTopLeftRadius = original.topRadius;
+    el.style.borderBottomLeftRadius = original.bottomRadius;
+    postOriginalBorders.delete(el);
+  }
+}
+
+function postOverlayColor(model: PostOverlayModel): { bg: string; fg: string; border: string } {
+  if (model.done) return { bg: DONE, fg: DONE_INK, border: DONE };
+  if (model.kind === "passed" || (model.opp?.manual && !assessXContribution(model.opp).eligible)) return opportunityPresentation("low");
+  if (model.recommendation?.authorRepeat) return opportunityPresentation("attention");
+  return opportunityPresentation(replyPriorityTone(model.recommendation?.strength));
+}
+
+function shortStrength(rec?: ReplyRecommendation): string {
+  return opportunityPresentation(replyPriorityTone(rec?.strength)).label;
+}
+
+function postOverlayLabel(model: PostOverlayModel): string {
+  if (model.done) return "✓ Replied";
+  if (model.opp?.manual && !assessXContribution(model.opp).eligible) return "＋ Your pick";
+  if (model.kind === "passed") return "Not a match";
+  if (model.recommendation?.authorRepeat) return `↻ Replied ${model.recommendation.authorRepeat.label} · ${shortStrength(model.recommendation)}`;
+  return model.recommendation
+    ? `${shortStrength(model.recommendation)} · ${replyConversationLabel(model.recommendation.lane)}`
+    : `Review this post · ${catLabel(model.category)}`;
+}
+
+function postOverlayAction(label: string, primary: boolean, run: () => void): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button"; button.textContent = label;
+  Object.assign(button.style, {
+    minHeight: "32px", padding: "6px 9px", borderRadius: "8px", cursor: "pointer",
+    border: primary ? "1px solid transparent" : "1px solid rgba(214,154,92,.24)",
+    background: primary ? ACCENT : "#221c15", color: primary ? INK : "#f3ead9",
+    font: "600 11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif",
+  } as Partial<CSSStyleDeclaration>);
+  button.addEventListener("click", (e) => { stopPostAction(e); run(); });
+  return button;
+}
+
+function postOverlayText(text: string, color = "#b6a892", size = "12px"): HTMLDivElement {
+  const div = document.createElement("div"); div.textContent = text;
+  Object.assign(div.style, { color, fontSize: size, lineHeight: "1.4" } as Partial<CSSStyleDeclaration>);
+  return div;
+}
+
+function postOverlayDetailKey(model: PostOverlayModel): string {
+  const rec = model.recommendation;
+  return JSON.stringify([
+    model.kind, model.id, model.reason, model.category, model.score, model.done,
+    model.isReplyToOwnPost,
+    rec?.lane, rec?.strength, rec?.confidence, rec?.discovery, rec?.relationship,
+    rec?.community, rec?.reasons, rec?.cautions, rec?.authorRepeat,
+  ]);
+}
+
+function renderPostOverlayDetails(el: HTMLElement, host: HTMLElement, model: PostOverlayModel): void {
+  const pop = host.querySelector<HTMLElement>("[data-tbx-pop]");
+  if (!pop) return;
+  pop.replaceChildren();
+
+  const header = document.createElement("div");
+  Object.assign(header.style, { display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "10px" });
+  const heading = document.createElement("div");
+  const title = document.createElement("div");
+  title.textContent = postOverlayLabel(model);
+  Object.assign(title.style, { color: "#f7efe2", fontSize: "13px", fontWeight: "700", lineHeight: "1.3" });
+  const sub = postOverlayText(`@${model.author} · ${catLabel(model.category)}`, "#8c7d68", "11px");
+  sub.style.marginTop = "2px"; heading.append(title, sub);
+  const close = document.createElement("button"); close.type = "button"; close.textContent = "×"; close.setAttribute("aria-label", "Close Goobi post details");
+  Object.assign(close.style, { width: "28px", height: "28px", border: "0", borderRadius: "7px", background: "transparent", color: "#b6a892", cursor: "pointer", fontSize: "18px", lineHeight: "1" });
+  close.addEventListener("click", (e) => { stopPostAction(e); closePostOverlay(host); });
+  header.append(heading, close); pop.append(header);
+
+  if (model.done) {
+    const done = postOverlayText("Goobi will leave this conversation out of your active reply queue.");
+    done.style.marginTop = "10px"; pop.append(done);
+  } else if (model.kind === "surfaced" && model.recommendation) {
+    const rec = model.recommendation;
+    if (model.isReplyToOwnPost) {
+      const inbound = postOverlayText("This is a direct comment on one of your posts. Goobi treats warm inbound conversation as more important than cold outreach.", "#9be5aa", "11.5px");
+      Object.assign(inbound.style, { marginTop: "10px", padding: "8px 9px", borderRadius: "8px", background: "rgba(111,207,127,.10)", border: "1px solid rgba(111,207,127,.28)" });
+      pop.append(inbound);
+    }
+    if (rec.authorRepeat) {
+      const warning = postOverlayText(model.isReplyToOwnPost
+        ? `You already replied to @${model.author} ${rec.authorRepeat.label}. Because they commented on your post, Goobi kept this important as an ongoing conversation. Reply only if you have something useful to add.`
+        : `You already replied to @${model.author} ${rec.authorRepeat.label}. Goobi lowered Reach, Relationship, and Community to help avoid a repeat-author spam pattern. Continue only for a real ongoing conversation.`, "#f0b66f", "11.5px");
+      Object.assign(warning.style, { marginTop: "10px", padding: "8px 9px", borderRadius: "8px", background: "rgba(232,154,60,.11)", border: "1px solid rgba(232,154,60,.3)" });
+      pop.append(warning);
+    }
+    const why = document.createElement("div"); why.style.marginTop = "11px";
+    const whyLabel = postOverlayText("WHY NOW", "#d69a5c", "10px"); whyLabel.style.fontWeight = "800"; whyLabel.style.letterSpacing = ".7px";
+    const contribution = model.opp ? assessXContribution(model.opp) : undefined;
+    const uniqueReasons = contribution && !contribution.eligible ? [contribution.reason] : [...new Set([model.reason, ...rec.reasons].filter(Boolean))];
+    const whyText = postOverlayText(uniqueReasons.join(" · ") || "Relevant conversation with room for a useful reply.", "#f3ead9"); whyText.style.marginTop = "3px";
+    why.append(whyLabel, whyText); pop.append(why);
+    if (model.opp) {
+      const contribution = assessXContribution(model.opp);
+      const contributionText = contribution.ready ? `Reply direction: ${model.opp.replyBrief} · Grounded in: ${model.opp.anchor}` : `Added by you: ${contribution.reason}.`;
+      const direction = postOverlayText(contributionText, "#f3ead9"); direction.style.marginTop = "8px"; pop.append(direction);
+    }
+
+    const signals = document.createElement("div");
+    signals.title = "Decision signals, not predicted probabilities.";
+    Object.assign(signals.style, { display: "grid", gridTemplateColumns: "repeat(3,1fr)", gap: "5px", marginTop: "10px" });
+    ([['Reach', rec.discovery], ['Relationship', rec.relationship], ['Community', rec.community]] as Array<[string, number]>).forEach(([label, value]) => {
+      const cell = document.createElement("div");
+      Object.assign(cell.style, { padding: "6px 5px", borderRadius: "7px", background: "#221c15", border: "1px solid rgba(214,154,92,.13)", textAlign: "center" });
+      const valueEl = postOverlayText(`${Math.round(value * 100)}`, "#f7efe2", "12px"); valueEl.style.fontWeight = "800";
+      const labelEl = postOverlayText(label, "#8c7d68", "9px");
+      cell.append(valueEl, labelEl); signals.append(cell);
+    });
+    pop.append(signals);
+    const evidence = postOverlayText(`${rec.confidence}${rec.cautions[0] ? ` · ${rec.cautions[0]}` : ""}`, "#8c7d68", "10.5px");
+    evidence.style.marginTop = "7px"; pop.append(evidence);
+  } else {
+    const why = postOverlayText(`Goobi passed because: ${model.reason || "lower fit for your current growth priorities"}.`, "#d8c9b2");
+    why.style.marginTop = "11px"; pop.append(why);
+    if (model.score != null) {
+      const fit = postOverlayText(`Content-fit signal ${Math.round(Math.max(0, Math.min(1, model.score)) * 100)}/100 · not a reach prediction`, "#8c7d68", "10.5px");
+      fit.style.marginTop = "5px"; pop.append(fit);
+    }
+  }
+
+  const actions = document.createElement("div");
+  Object.assign(actions.style, { display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "12px" });
+  const openThread = () => window.open(`https://x.com/${model.author}/status/${model.id}`, "_blank", "noopener");
+  if (model.done) {
+    actions.append(postOverlayAction("Open thread ↗", false, openThread));
+  } else if (model.kind === "surfaced") {
+    actions.append(
+      postOverlayAction("Draft reply", true, () => { closePostOverlay(host); void openDraftFromEl(el); }),
+      postOverlayAction("Open ↗", false, openThread),
+      postOverlayAction("Mark replied", false, () => {
+        const current = opps.get(model.id) || model.opp;
+        if (!current) { toast("That reply spot is no longer in your queue."); return; }
+        if (!canMarkReply()) return;
+        closePostOverlay(host); recordSentReply("", current, undefined, Date.now(), "manual");
+        badge(el, current.reason, current.category, model.score); toast("Marked as replied.");
+      }),
+      postOverlayAction("Skip", false, () => {
+        closePostOverlay(host); opps.delete(model.id); clearPostOverlay(el); addButton(el); renderDock(); toast("Removed from your reply queue.");
+      }),
+    );
+  } else {
+    actions.append(
+      postOverlayAction("Add to queue", true, () => { closePostOverlay(host); void addManual(el); }),
+      postOverlayAction("Draft anyway", false, () => { closePostOverlay(host); void openDraftFromEl(el); }),
+      postOverlayAction("Open ↗", false, openThread),
+    );
+  }
+  pop.append(actions);
+  host.dataset.tbxDetailsKey = postOverlayDetailKey(model);
+}
+
+function ensurePostOverlay(el: HTMLElement, model: PostOverlayModel): HTMLElement {
+  const desired = model.kind === "surfaced" ? "data-tbx-badge" : "data-tbx-add";
+  const other = model.kind === "surfaced" ? "data-tbx-add" : "data-tbx-badge";
+  const otherHost = el.querySelector<HTMLElement>(`[${other}]`);
+  if (otherHost === activePostOverlay) closePostOverlay(otherHost);
+  otherHost?.remove();
+  let host = el.querySelector<HTMLElement>(`[${desired}]`);
+  // Upgrade the old single-button treatment in place after an extension refresh.
+  if (host && (!host.querySelector("[data-tbx-pill]") || host.tagName === "BUTTON")) { host.remove(); host = null; }
+  if (!host) {
+    if (getComputedStyle(el).position === "static") el.style.position = "relative";
+    host = document.createElement("div"); host.setAttribute(desired, "1");
+    Object.assign(host.style, { position: "absolute", top: "10px", right: "60px", zIndex: "2147483600", fontFamily: "-apple-system, BlinkMacSystemFont, system-ui, sans-serif" } as Partial<CSSStyleDeclaration>);
+    const pill = document.createElement("button"); pill.type = "button"; pill.setAttribute("data-tbx-pill", "1"); pill.setAttribute("aria-expanded", "false");
+    Object.assign(pill.style, { borderRadius: "999px", padding: "4px 10px", cursor: "pointer", font: "700 11px -apple-system, BlinkMacSystemFont, system-ui, sans-serif", boxShadow: "0 2px 10px rgba(0,0,0,.18)", whiteSpace: "normal", maxWidth: "calc(100vw - 100px)", lineHeight: "1.4", textAlign: "left" } as Partial<CSSStyleDeclaration>);
+    const pop = document.createElement("div"); pop.setAttribute("data-tbx-pop", "1"); pop.hidden = true; pop.setAttribute("role", "dialog"); pop.setAttribute("aria-label", "Goobi post recommendation details");
+    Object.assign(pop.style, { position: "absolute", top: "calc(100% + 7px)", right: "0", zIndex: "2147483647", width: "292px", maxWidth: "calc(100vw - 32px)", boxSizing: "border-box", padding: "12px", borderRadius: "12px", background: "#1d1812", color: "#f3ead9", border: "1px solid rgba(214,154,92,.24)", boxShadow: "0 14px 38px rgba(0,0,0,.48)", textAlign: "left" } as Partial<CSSStyleDeclaration>);
+    pill.addEventListener("click", (e) => {
+      stopPostAction(e);
+      const latest = postOverlayModels.get(el); if (!latest) return;
+      const opening = pop.hidden;
+      if (activePostOverlay && activePostOverlay !== host) closePostOverlay(activePostOverlay);
+      if (!opening) { closePostOverlay(host); return; }
+      elevateOpenPost(host!, el); renderPostOverlayDetails(el, host!, latest); pop.hidden = false; pill.setAttribute("aria-expanded", "true"); activePostOverlay = host;
+    });
+    host.addEventListener("click", (e) => e.stopPropagation());
+    host.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); closePostOverlay(host); pill.focus(); } });
+    host.append(pill, pop); el.append(host);
+  }
+  postOverlayModels.set(el, model);
+  if (!postOverlayOutsideBound) {
+    postOverlayOutsideBound = true;
+    document.addEventListener("click", (e) => { if (activePostOverlay && !activePostOverlay.contains(e.target as Node)) closePostOverlay(activePostOverlay); });
+  }
+  return host;
+}
+
+function paintPostOverlay(el: HTMLElement, model: PostOverlayModel): void {
+  const host = ensurePostOverlay(el, model);
+  const pill = host.querySelector<HTMLButtonElement>("[data-tbx-pill]"); if (!pill) return;
+  const colors = postOverlayColor(model); const label = postOverlayLabel(model);
+  const tip = model.done ? "Reply recorded. Open for details." : model.isReplyToOwnPost ? "Direct comment on one of your posts. Open Goobi's reasoning and actions." : model.recommendation?.authorRepeat ? `You replied to @${model.author} ${model.recommendation.authorRepeat.label}; Goobi lowered this spot's scores.` : "Open Goobi's reasoning and actions.";
+  // Only mutate values that changed: bodyObs watches these article descendants.
+  if (pill.textContent !== label) pill.textContent = label;
+  if (pill.title !== tip) pill.title = tip;
+  if (pill.style.background !== colors.bg) pill.style.background = colors.bg;
+  if (pill.style.color !== colors.fg) pill.style.color = colors.fg;
+  if (pill.style.border !== `1px solid ${colors.border}`) pill.style.border = `1px solid ${colors.border}`;
+  const opacity = "1"; // tone communicates priority without reducing text contrast
+  if (pill.style.opacity !== opacity) pill.style.opacity = opacity;
+  if (model.kind === "surfaced") {
+    if (!postOriginalBorders.has(el)) postOriginalBorders.set(el, { left: el.style.borderLeft, topRadius: el.style.borderTopLeftRadius, bottomRadius: el.style.borderBottomLeftRadius });
+    const left = `3px solid ${colors.border}`;
+    if (el.style.borderLeft !== left) el.style.borderLeft = left;
+    if (el.style.borderTopLeftRadius !== "4px") el.style.borderTopLeftRadius = "4px";
+    if (el.style.borderBottomLeftRadius !== "4px") el.style.borderBottomLeftRadius = "4px";
+  }
+  if (activePostOverlay === host && host.dataset.tbxDetailsKey !== postOverlayDetailKey(model)) renderPostOverlayDetails(el, host, model);
+}
+
+function badge(el: HTMLElement, reason: string, category?: string, score?: number) {
+  const info = statusInfo(el); if (!info) return;
+  const opp = opps.get(info.id);
+  paintPostOverlay(el, { kind: "surfaced", id: info.id, author: info.author, reason, category, score, done: commentedIds.has(info.id), opp, recommendation: opp ? recommendationFor(opp) : undefined, isReplyToOwnPost: opp?.isReplyToOwnPost });
+}
+
+/** A quiet explanation affordance on posts the scorer saw but did not surface. */
+function addButton(el: HTMLElement) {
+  if (el.querySelector("[data-tbx-badge]")) return;
+  const info = statusInfo(el); if (!info) return;
+  const cached = seen.get(info.id);
+  paintPostOverlay(el, { kind: "passed", id: info.id, author: info.author, reason: cached?.reason || "Lower fit for your current priorities", category: cached?.category, score: cached?.score, done: false, isReplyToOwnPost: cached?.isReplyToOwnPost });
+}
+
+/** Pin a post without rerolling an unchanged assessment. Only unread/changed
+ * content needs scoring. Manual opps are never pruned, even if they score low. */
+async function addManual(el: HTMLElement) {
+  const info = readFeedPost(el);
+  if (!info) { toast("Couldn't read that post."); return; }
+  if (paused || !enabled || invalidated || !contextOK()) return;
+  clearPostOverlay(el);
+  dockView = "replies";
+  if (opps.has(info.id)) { dockOpen = true; renderDock(); toast("That post is already in your list."); return; }
+  const stat = snapStats(el);
+  const inputKey = feedInputKey(info);
+  const previous = seen.get(info.id);
+  const cached = previous?.inputKey === inputKey ? previous : undefined;
+  const ownReply = info.isReplyToOwnPost;
+  const opp: Opp = {
+    id: info.id, author: info.author, text: info.text, manual: true,
+    score: cached?.score ?? 0.5, reason: cached?.reason || "Added by you", category: cached?.category,
+    anchor: cached?.anchor, replyMove: cached?.replyMove, replyBrief: cached?.replyBrief, risk: cached?.risk,
+    products: cached?.products, context: info.context, postedAt: stat.postedAt, likes: stat.likes, replies: stat.replies, views: stat.views, reposts: stat.reposts,
+    avatar: avatarUrl(el), name: displayName(el), verified: isVerified(el), isReplyToOwnPost: ownReply || undefined,
+    source: "feed",
+  };
+  opps.set(info.id, opp);
+  badge(el, opp.reason, opp.category, effectiveScore(opp));
+  dockOpen = true; renderDock();
+  if (cached) { toast("Added to your reply list — keeping Goobi's assessment."); return; }
+  seen.delete(info.id); // an unscored manual pin is not a successful assessment
+  if (inFlight.has(info.id)) { toast("Added to your reply list — the current scan will finish scoring it."); return; }
+  toast("Added to your reply list — scoring it…");
+  const generation = scoreGeneration;
+  const account = getSelf();
+  inFlight.add(info.id);
+  try {
+    // No current assessment: score once, bypassing the per-session ambient cap.
+    const resp = await send<{ scores?: ScoredPost[]; error?: string }>({ type: "SCORE_POSTS", posts: [{ i: 0, author: info.author, text: opp.text, context: opp.context, meta: ownReply ? "DIRECT COMMENT ON THE USER'S OWN POST" : undefined }] });
+    if (generation !== scoreGeneration || account !== getSelf() || invalidated || !enabled || paused || !feedPostMatches({ ...info, el })) return;
+    if (resp?.error || !hasCompleteXScores(resp?.scores, [0])) {
+      scoreFailures.set(info.id, { inputKey, attempts: 2 });
+      toast("Added to your reply list, but scoring failed. Use ⟳ Rescan to retry.");
+      return;
+    }
+    const row = resp?.scores?.[0];
+    const s = row?.peerQuestion ? withPeerQuestion(row, opp.text, supporterSignals(Date.now())[normalizeWatchHandle(info.author)]) : row;
+    const cur = opps.get(info.id);
+    if (s && cur?.manual) { // keep it pinned; just adopt the real score/tag
+      cur.score = s.score; cur.reason = (s.reason || "").split(/\s+/).slice(0, 6).join(" ") || cur.reason; cur.category = catId(s.category) ?? cur.category;
+      cur.anchor = s.anchor; cur.replyMove = s.replyMove; cur.replyBrief = s.replyBrief; cur.risk = s.risk;
+      cur.products = cur.category === "promote" && Array.isArray(s.products)
+        ? s.products.map((name) => xProducts.find((product) => product.name === name)).filter((product): product is ProductItem => !!product).slice(0, 2)
+        : undefined;
+      scoreFailures.delete(info.id);
+      seen.set(info.id, { score: cur.score, reason: cur.reason, category: cur.category, products: cur.products, anchor: cur.anchor, replyMove: cur.replyMove, replyBrief: cur.replyBrief, risk: cur.risk, isReplyToOwnPost: cur.isReplyToOwnPost, inputKey });
+      if (statusInfo(el)?.id === info.id) badge(el, cur.reason, cur.category, effectiveScore(cur));
+      renderDock();
+    }
+  } finally {
+    inFlight.delete(info.id);
+    refreshGoobi();
+    requestScan();
+  }
+}
+
+/* ---------- draft panel (closed shadow root, CSP-safe) ---------- */
+
+const PANEL_CSS = draftStyles(ACCENT, INK);
+
+let panelHost: HTMLElement | null = null;
+let panelRoot: ShadowRoot | null = null;
+let panelReturnFocus: HTMLElement | null = null;
+/** X registers single-key shortcuts (n=new post, /=search, l=like, …) on `document` and
+ *  decides whether to fire them by inspecting the event target. Our inputs live in CLOSED
+ *  shadow roots, so a keystroke is retargeted to the host (a plain div) — X doesn't see an
+ *  editable field and fires the shortcut, stealing focus mid-type. Key events that bubble
+ *  through our host originated in OUR UI, so we can safely stop them from reaching X. Our
+ *  own in-shadow handlers (e.g. Enter-to-regenerate) already ran before this bubble point. */
+function trapKeys(host: HTMLElement): void {
+  for (const ev of ["keydown", "keyup", "keypress"]) host.addEventListener(ev, (e) => e.stopPropagation());
+}
+
+function ensurePanel(): ShadowRoot {
+  if (panelHost?.isConnected && panelRoot) return panelRoot;
+  const shadowActive = dockRoot?.activeElement;
+  panelReturnFocus = shadowActive instanceof HTMLElement ? shadowActive : (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  panelHost = document.createElement("div");
+  Object.assign(panelHost.style, { position: "fixed", bottom: "18px", right: "18px", zIndex: "2147483647" } as Partial<CSSStyleDeclaration>);
+  panelRoot = panelHost.attachShadow({ mode: "closed" });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(PANEL_CSS);
+  panelRoot.adoptedStyleSheets = [sheet];
+  trapKeys(panelHost); // keep X's keyboard shortcuts from hijacking typing in the draft/steer fields
+  panelHost.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); dismissPanel(); } });
+  document.documentElement.appendChild(panelHost);
+  return panelRoot;
+}
+function dismissPanel(force = false) {
+  // Reply completion is intentionally a return-state, not a toast. Keep it on
+  // screen until the user explicitly confirms or cancels it.
+  if (pendingManualReply && !force) { renderPendingManualReplyCard(); return; }
+  stopReplyTyping();
+  draftRequestSeq++; // closing a panel also retires its pending generation
+  goobiDrafting = false;
+  panelHost?.remove(); panelHost = null; panelRoot = null;
+  if (panelReturnFocus?.isConnected) panelReturnFocus.focus();
+  panelReturnFocus = null;
+}
+
+let draftOppId: string | null = null;
+let draftOppAuthor = "";
+/** Cross-session reply-reputation log. X penalties attach to the ACCOUNT (they
+ *  suppress reach ongoing, not per-reply), so this persists across navigations +
+ *  restarts: times = reply timestamps (rolling hour) for the volume guard,
+ *  authors = last-replied-at per handle for the spread guard, drafts = recent
+ *  normalized reply texts for the duplicate-reply guard. Persisted only after
+ *  explicit posted confirmation or a later API match. */
+/** One sent reply's features — the raw material for the "what's working" learning
+ *  loop. `outcome` IS written by the daily measure pass (runMeasurePass matches your
+ *  posted replies via /user-replies and reads their real engagement); the features are
+ *  consumed by learn-stats aggregateAccounts (WHO works) + learnFeatures (WHAT works:
+ *  angle, timing, fit-validity). */
+interface SentRecord {
+  edit?: ReplyEdit;
+  id?: string;           // unique per reply (stable key for playground treats + fed-tracking; old records fall back to String(at))
+  at: number;            // when we handed you the reply
+  postId?: string;       // the tweet you replied to
+  author?: string;       // that tweet's author handle
+  score?: number;        // the effectiveScore we gave the opportunity (0..1)
+  followers?: number;    // the author's follower count, if known
+  ageMs?: number;        // how old the post was when you replied (freshness)
+  category?: string;     // opportunity category (promote/value/ask/…)
+  angle?: string;        // the drafting angle used
+  draftStyle?: ReplyStyleId; // optional delivery style; lets future settled outcomes compare the component honestly
+  source?: Opp["source"] | "showed-up";// discovery provenance; lets measured cohorts compare Fresh reach honestly
+  lane?: ReplyRecommendation["lane"]; // recommendation policy lane at handoff time
+  freshReach?: FreshReachEvidence; // observed opening evidence at selection time (optional for old/non-Fresh records)
+  norm?: string;         // normalized reply text (match + dedup)
+  snippet?: string;      // first 80 chars of the reply (match via /user-replies)
+  avatar?: string;       // the author's profile picture (so the playground treat wears their face)
+  target?: { views?: number; likes?: number; replies?: number }; // the POST's engagement state at reply time — learn "fast-rising vs quiet" per user (cannot be backfilled, so log now)
+  confirmedAt?: number;  // actual reply found via RapidAPI, or explicit manual confirmation
+  confirmation?: "rapidapi" | "manual";
+  outcome?: { at: number; likes?: number; replies?: number; views?: number; reposts?: number; tweetId?: string; authorReplied?: boolean; frozen?: boolean };
+}
+interface ReplyLog { ownerHandle?: string; times: number[]; authors: Record<string, number>; drafts: { norm: string; at: number }[]; daily: Record<string, number>; total: number; sent: SentRecord[]; }
+const freshReplyLog = (ownerHandle = ""): ReplyLog => ({ ownerHandle, times: [], authors: {}, drafts: [], daily: {}, total: 0, sent: [] });
+let replyLog: ReplyLog = freshReplyLog();
+let paceResetAt = 0; // reset only changes Goobi's local pressure baseline; the reply ledger stays intact
+let sentSeq = 0; // bump per reply so two in the same millisecond still get distinct ids
+const commentedIds = new Set<string>(); // post ids you've replied to — drives the "✓ commented" badge in the feed
+const SENT_MAX = 500; // cap the feature log
+
+// The profile link can paint after storage resolves. Never treat an unknown account
+// as a mismatched ledger or start an unowned ledger that could replace saved history.
+let pendingReplyLog: unknown;
+function hydrateReplyLog(storedLog: unknown, replyOwner: string): void {
+  pendingReplyLog = replyOwner ? undefined : storedLog;
+  if (!replyOwner) return;
+  if (storedLog && typeof storedLog === "object") {
+    const l = storedLog as Partial<ReplyLog>;
+    const storedOwner = normalizeWatchHandle(l.ownerHandle || "");
+    // Legacy ledgers predate the owner stamp and are adopted once by the configured account. A
+    // stamped ledger from another account is never allowed to feed pace, learning, or Fresh winners.
+    if (storedOwner && storedOwner !== replyOwner) replyLog = freshReplyLog(replyOwner);
+    else {
+      const daily = l.daily && typeof l.daily === "object" ? (l.daily as Record<string, number>) : {};
+      // Seed all-time from existing per-day history if it predates the `total` field.
+      const total = typeof l.total === "number" ? l.total : Object.values(daily).reduce((a, b) => a + (b || 0), 0);
+      replyLog = {
+        ownerHandle: replyOwner,
+        times: Array.isArray(l.times) ? l.times : [],
+        authors: l.authors && typeof l.authors === "object" ? (l.authors as Record<string, number>) : {},
+        drafts: Array.isArray(l.drafts) ? l.drafts : [],
+        daily,
+        total,
+        sent: Array.isArray(l.sent) ? (l.sent as SentRecord[]) : [],
+      };
+      for (const r of replyLog.sent) if (r.postId) commentedIds.add(r.postId); // posts you've replied to → "✓ Commented" in the feed
+      if (!storedOwner && replyOwner) safeSet({ [CONFIG.X_REPLY_LOG_KEY]: replyLog });
+    }
+  } else {
+    replyLog = freshReplyLog(replyOwner);
+  }
+}
+
+/** Conservatively UNION two reply logs (a second x.com tab writes this whole object last-write-wins,
+ *  so a stale tab could otherwise reset the rolling-hour `times` that drive the ease-off SAFETY guard
+ *  — the union guarantees the safety counter can only ever grow toward the true cross-tab total). */
+function mergeReplyLog(a: ReplyLog, b: Partial<ReplyLog>): ReplyLog {
+  const bSent = Array.isArray(b.sent) ? b.sent : [];
+  const byId = new Map<string, SentRecord>();
+  const put = (r: SentRecord) => {
+    const k = r.id || String(r.at);
+    const ex = byId.get(k);
+    if (!ex) { byId.set(k, r); return; }
+    // Cross-tab writes can discover confirmation/outcomes independently. Merge those facts
+    // instead of picking one whole record and accidentally dropping the other tab's proof.
+    const confirmedAt = Math.max(ex.confirmedAt ?? 0, r.confirmedAt ?? 0) || undefined;
+    const confirmation = ex.confirmation === "rapidapi" || r.confirmation === "rapidapi"
+      ? "rapidapi" : ex.confirmation ?? r.confirmation;
+    const outcome = mergeReplyOutcomes(ex.outcome, r.outcome);
+    byId.set(k, { ...ex, ...r, edit: ex.edit ?? r.edit, confirmedAt, confirmation, outcome });
+  };
+  for (const r of a.sent) put(r);
+  for (const r of bSent) put(r);
+  let sent = [...byId.values()].sort((x, y) => x.at - y.at);
+  if (sent.length > SENT_MAX) sent = sent.slice(-SENT_MAX);
+
+  const times = Array.from(new Set([...a.times, ...(Array.isArray(b.times) ? b.times : [])])).sort((x, y) => x - y).slice(-SENT_MAX);
+
+  const daily: Record<string, number> = { ...a.daily };
+  for (const [k, v] of Object.entries(b.daily ?? {})) daily[k] = Math.max(daily[k] ?? 0, Number(v) || 0); // a day's count must never decrease
+
+  const authors: Record<string, number> = { ...a.authors };
+  for (const [k, v] of Object.entries(b.authors ?? {})) authors[k] = Math.max(authors[k] ?? 0, Number(v) || 0); // conservative for the repeat-author guard
+
+  const draftMap = new Map<string, { norm: string; at: number }>();
+  for (const d of [...a.drafts, ...(Array.isArray(b.drafts) ? b.drafts : [])]) draftMap.set(`${d.norm}@${d.at}`, d);
+  const drafts = [...draftMap.values()].sort((x, y) => x.at - y.at).slice(-SENT_MAX);
+
+  const dailySum = Object.values(daily).reduce((s, v) => s + v, 0);
+  const total = Math.max(a.total || 0, Number(b.total) || 0, dailySum); // never regress the all-time counter
+
+  return { ownerHandle: a.ownerHandle ?? b.ownerHandle, times, authors, drafts, daily, total, sent };
+}
+
+/** Local YYYY-MM-DD for the per-day reply tally ("how many did I send today"). */
+function dayKey(ts: number): string {
+  const d = new Date(ts); const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+function repliesToday(): number { return replyLog.daily[dayKey(Date.now())] || 0; }
+const AUTHOR_REPEAT_TTL = 3 * 24 * HOUR_MS; // "replied recently" window for the spread nudge
+const DRAFT_TTL = 24 * HOUR_MS;             // how long a reply counts toward the duplicate guard
+const DRAFT_MAX = 50;
+
+/** The current draft request, so the angle chips and Regenerate can re-draft
+ *  with the SAME post/context/oppId (and switch only the angle). */
+interface DraftReq { author: string; text: string; context?: string; oppId?: string; angle?: string; style?: ReplyStyleId; avatar?: string; products?: ProductItem[]; productIndex?: number; name?: string; steer?: string; isReplyToOwnPost?: boolean; }
+let lastDraft: DraftReq | null = null;
+let draftRequestSeq = 0; // stale angle/style requests cannot repaint over the user's newest choice
+
+/** The persisted delivery choice for every newly opened reply draft. An absent
+ * storage value intentionally resolves to ON during boot for existing installs. */
+function preferredReplyStyle(): ReplyStyleId | undefined {
+  return communitySparkOn ? REPLY_STYLES[0].id : undefined;
+}
+
+/** Locate a post by status id. Falls back to matching its first 60 chars ONLY
+ *  for an element whose status id can't be read yet (its permalink anchor isn't
+ *  painted). An element with a DIFFERENT extractable id is a different tweet and
+ *  is never matched, so we can never act on a same-author lookalike. Off-page
+ *  opps (e.g. search-discovered, whose id is not in the DOM) find nothing, so
+ *  the typing guide opens the exact post when it is not rendered. Pass no text to
+ *  force a strict id-only lookup. */
+function findPost(id: string, text?: string): HTMLElement | null {
+  let byText: HTMLElement | null = null;
+  const needle = text?.slice(0, 60);
+  // X's signed-in timeline currently marks posts with data-testid="tweet", while
+  // its newer public/status surface exposes plain <article> nodes. The canonical
+  // status permalink remains the durable identity contract on both surfaces.
+  for (const a of document.querySelectorAll<HTMLElement>("article")) {
+    const info = statusInfo(a);
+    if (info?.id === id) return a;  // id match wins
+    if (info) continue;             // a different, identifiable tweet — never a fallback target
+    if (needle && !byText && outerText(a).startsWith(needle)) byText = a;
+  }
+  return byText;
+}
+
+/** Repaint one rendered post after its reply status changes. */
+function repaintReplyPost(id: string): void {
+  const el = findPost(id); if (!el) return;
+  const cached = seen.get(id);
+  const opp = opps.get(id);
+  if (opp || el.querySelector("[data-tbx-badge]")) badge(el, opp?.reason || cached?.reason || "Reply opportunity", opp?.category || cached?.category, opp?.score ?? cached?.score);
+  else addButton(el);
+}
+
+let inserting = false;
+interface PendingManualReply {
+  text: string;
+  composedText?: string;
+  before?: DraftFeatures;
+  ownerHandle: string;
+  opp?: Opp;
+  angle?: string;
+  style?: ReplyStyleId;
+  author: string;
+  target: ReplyPostTarget;
+  status: "opening" | "ready" | "open-failed";
+}
+let pendingManualReply: PendingManualReply | undefined;
+let replyTyping: ReturnType<typeof mountReplyTyping> | undefined;
+let replyTypingCard: HTMLElement | undefined;
+
+function stopReplyTyping(): void {
+  replyTyping?.dispose();
+  replyTyping = undefined;
+  replyTypingCard = undefined;
+}
+
+function buildReplyTarget(opp?: Opp): ReplyPostTarget | null {
+  const postId = opp?.id ?? draftOppId ?? "";
+  if (!/^\d+$/.test(postId)) return null;
+  return {
+    postId,
+    author: (opp?.author ?? draftOppAuthor).replace(/^@+/, ""),
+  };
+}
+
+/** Move the guide with the user, so the native composer and game share one tab. */
+async function openPendingReplyPost(): Promise<void> {
+  const pending = pendingManualReply;
+  if (!pending || pending.status === "opening") return;
+  pending.status = "opening";
+  renderPendingManualReplyCard();
+  const session: ReplyTypingHandoff = {
+    text: pending.text, target: pending.target, ownerHandle: pending.ownerHandle,
+    angle: pending.angle, style: pending.style, before: pending.before,
+    opportunity: pending.opp ? { ...pending.opp } : undefined,
+  };
+  const result = await send<{ ok?: boolean }>({ type: "START_REPLY_TYPING", postId: pending.target.postId, author: pending.target.author, session });
+  if (pendingManualReply !== pending) return;
+  pending.status = result?.ok ? "ready" : "open-failed";
+  renderPendingManualReplyCard();
+  if (!result?.ok) toast("The post could not be opened. Your typing guide is still here — try again.");
+}
+
+async function restoreReplyTypingSession(): Promise<void> {
+  if (!enabled || paused || pendingManualReply) return;
+  const result = await send<{ session?: ReplyTypingHandoff }>({ type: "GET_REPLY_TYPING_SESSION" });
+  const session = result?.session;
+  if (!session || pendingManualReply || !enabled || paused || invalidated) return;
+  const owner = normalizeWatchHandle(getSelf() || await myHandle());
+  if (pendingManualReply || !enabled || paused || invalidated) return;
+  // Only the account that started this guide may resume it after navigation.
+  if (!owner || owner !== session.ownerHandle) {
+    void send({ type: "CLEAR_REPLY_TYPING_SESSION" });
+    return;
+  }
+  const opp = session.opportunity as unknown as Opp | undefined;
+  pendingManualReply = {
+    text: session.text, ownerHandle: owner, target: session.target,
+    author: session.target.author, before: session.before, angle: session.angle, style: session.style,
+    opp: opp?.id === session.target.postId ? opp : undefined, status: "ready",
+  };
+  draftOppId = session.target.postId;
+  draftOppAuthor = session.target.author;
+  renderPendingManualReplyCard();
+}
+
+function cancelPendingManualReply(): void {
+  if (!pendingManualReply) return;
+  pendingManualReply = undefined;
+  void send({ type: "CLEAR_REPLY_TYPING_SESSION" });
+  dismissPanel();
+  toast("Typing challenge closed. Nothing was counted.");
+}
+
+function canMarkReply(): boolean {
+  syncInboundOwner();
+  if (inboundOwner && inboundOwner === replyLog.ownerHandle) return true;
+  toast("Check that your X account matches your Goobi handle before marking a reply.");
+  return false;
+}
+
+function markPendingManualReplyPosted(): void {
+  const pending = pendingManualReply;
+  if (!pending) return;
+  const owner = normalizeWatchHandle(getSelf() || replyLog.ownerHandle || "");
+  if (!owner || owner !== pending.ownerHandle || owner !== replyLog.ownerHandle) {
+    cancelPendingManualReply();
+    toast("Your X account changed. Start a new reply from this account.");
+    return;
+  }
+  // A completed challenge is not proof of posting. This explicit action owns the tally.
+  pendingManualReply = undefined;
+  void send({ type: "CLEAR_REPLY_TYPING_SESSION" });
+  draftOppId = pending.target.postId;
+  draftOppAuthor = pending.target.author;
+  const warn = recordReplyAndNudge(pending.composedText || pending.text, pending.opp, pending.angle, pending.style, pending.author, "manual", pending.before);
+  if (pending.target.postId) repaintReplyPost(pending.target.postId);
+  dismissPanel();
+  toast(warn || "Reply marked as posted.");
+}
+
+function renderPendingManualReplyCard(): void {
+  const pending = pendingManualReply;
+  if (!pending) return;
+  // Route/ambient refreshes must not restart the challenge or steal native input focus.
+  if (pending.status === "ready" && replyTypingCard?.isConnected && replyTyping) return;
+  stopReplyTyping();
+  const root = ensurePanel();
+  root.replaceChildren();
+  const p = document.createElement("div"); p.className = "p";
+  p.setAttribute("role", "dialog"); p.setAttribute("aria-modal", "false"); p.setAttribute("aria-labelledby", "goobi-manual-title");
+  const h = document.createElement("div"); h.className = "h";
+  const title = document.createElement("div"); title.className = "t"; title.id = "goobi-manual-title"; title.textContent = "Type a little. Connect a little.";
+  const close = document.createElement("button"); close.className = "x"; close.textContent = "×"; close.setAttribute("aria-label", "Close typing challenge"); close.onclick = cancelPendingManualReply;
+  h.append(title, close);
+  const context = document.createElement("div"); context.className = "typing-context"; context.textContent = `Reply to @${pending.author.replace(/^@+/, "")}`;
+  p.append(h, context);
+  const game = document.createElement("div"); p.append(game);
+  if (pending.status === "ready") {
+    replyTyping = mountReplyTyping(game, { text: pending.text, postId: pending.target.postId, author: pending.target.author, postText: pending.opp?.text, onText: (text) => {
+      if (pendingManualReply === pending && text.trim()) pending.composedText = text;
+    } });
+    replyTypingCard = p;
+  } else {
+    const state = document.createElement("div"); state.className = "manual-state";
+    const status = document.createElement("b"); status.textContent = pending.status === "opening" ? "Opening your typing challenge…" : "The post could not be opened";
+    const help = document.createElement("span"); help.textContent = "Your guide follows you to the exact post in this tab. Open X’s Reply box there and type at your own pace.";
+    const draft = document.createElement("div"); draft.className = "typing-target"; draft.textContent = pending.text;
+    state.append(status, help, draft); game.append(state);
+  }
+  const actions = document.createElement("div"); actions.className = "manual-actions";
+  const open = document.createElement("button"); open.className = "b"; open.textContent = "Open exact post ↗"; open.title = "Move this typing guide to the exact post in this tab"; open.disabled = pending.status === "opening"; open.onclick = () => void openPendingReplyPost();
+  const mark = document.createElement("button"); mark.className = "b primary"; mark.textContent = "I posted it"; mark.disabled = pending.status !== "ready"; mark.onclick = markPendingManualReplyPosted;
+  const cancel = document.createElement("button"); cancel.className = "b"; cancel.textContent = "End challenge"; cancel.onclick = cancelPendingManualReply;
+  actions.append(open, mark, cancel);
+  const foot = document.createElement("div"); foot.className = "foot"; foot.textContent = "Make it your own. Review and post on X, then choose “I posted it” to update your reply count.";
+  p.append(actions, foot);
+  root.append(overlayFrame(p, "draft"));
+}
+
+/** Record a confirmed reply in the persisted reputation log and return the single
+ *  most important nudge (duplicate-reply > adaptive pace > repeat-author), or null.
+ *  Pattern-aware + cross-session, because X's penalties attach to the account. */
+/** Bump today's "replies sent" tally + the all-time total; trim old days. */
+function bumpDaily(now: number): void {
+  const dk = dayKey(now);
+  replyLog.daily[dk] = (replyLog.daily[dk] || 0) + 1;
+  replyLog.total = (replyLog.total || 0) + 1;
+  const cut = dayKey(now - 35 * 24 * HOUR_MS); // keep ~35 days of per-day history
+  for (const k of Object.keys(replyLog.daily)) if (k < cut) delete replyLog.daily[k];
+}
+
+/** Append a feature record for the reply we just helped send — the raw material the
+ *  "what's working" loop correlates with outcomes: the daily measure-pass fills SentRecord.outcome,
+ *  learnFeatures/aggregateAccounts turn it into per-angle/per-account signal, and (behind
+ *  learnLoopOn) accountRankMultipliers + learnedBestAngle feed it back into ranking + drafting. */
+function logSentReply(now: number, text: string, opp?: Opp, angle?: string, draftStyle?: ReplyStyleId, confirmation?: "rapidapi" | "manual", before?: DraftFeatures): void {
+  const recommendation = opp ? recommendationFor(opp, now) : undefined;
+  // Notifications often have no scored feed card. Keep the exact observed facts so
+  // diagnostics include these replies without inventing a model fit or a follower count.
+  const postId = opp?.id ?? draftOppId ?? undefined;
+  const author = (opp?.author ?? draftOppAuthor) || undefined;
+  const event = postId && author && inboundOwner && inboundOwner === replyLog.ownerHandle
+    ? inbound.find((e) => e.postId === postId && e.handle === normalizeWatchHandle(author)) : undefined;
+  const postedAt = opp?.postedAt ?? event?.at;
+  const rec: SentRecord = {
+    id: `${now}.${sentSeq++}`,
+    at: now,
+    postId, author,
+    score: recommendation?.priority,
+    followers: (opp ? knownFollowers(opp) : undefined) ?? event?.followers,
+    ageMs: postedAt ? Math.max(0, now - postedAt) : undefined,
+    category: opp?.category,
+    angle: angle || opp?.category,
+    draftStyle,
+    source: opp?.source ?? (event ? "showed-up" : undefined),
+    lane: event?.kind === "reply" ? "inbound" : recommendation?.lane,
+    freshReach: opp?.freshReach ? { ...opp.freshReach, contentFit: opp.score } : undefined,
+    norm: normalizeReply(text) || undefined,
+    snippet: text.slice(0, 80),
+    avatar: opp?.avatar ?? event?.avatar,
+    target: opp && (opp.views != null || opp.likes != null || opp.replies != null) ? { views: opp.views, likes: opp.likes, replies: opp.replies } : undefined,
+    edit: before && editLearningOn && confirmation && inboundOwner === replyLog.ownerHandle && getSelf() === inboundOwner ? replyEdit(before, text) : undefined,
+    confirmedAt: confirmation ? now : undefined,
+    confirmation,
+  };
+  replyLog.sent.push(rec);
+  invalidateLearnedMults();
+  if (rec.postId) commentedIds.add(rec.postId); // mark this post as commented → "✓" badge in the feed
+  if (replyLog.sent.length > SENT_MAX) replyLog.sent = replyLog.sent.slice(-SENT_MAX);
+}
+
+/** Record one explicitly confirmed reply after the user posts it manually:
+ *  count it, log its features, update author recency,
+ *  persist, and refresh the UI. */
+function recordSentReply(text: string, opp?: Opp, angle?: string, now: number = Date.now(), confirmation?: "rapidapi" | "manual", draftStyle?: ReplyStyleId, before?: DraftFeatures): void {
+  replyLog.times = replyLog.times.filter((t) => now - t < HOUR_MS);
+  replyLog.times.push(now); // every confirmed reply enters the adaptive rolling pace ledger
+  const firstToday = (replyLog.daily[dayKey(now)] || 0) === 0;
+  bumpDaily(now);
+  logSentReply(now, text, opp, angle, draftStyle, confirmation, before);
+  const confirmedAuthor = (opp?.author ?? draftOppAuthor).replace(/^@+/, "").toLowerCase();
+  if (confirmedAuthor) replyLog.authors[confirmedAuthor] = Math.max(replyLog.authors[confirmedAuthor] ?? 0, now);
+  const pid = opp?.id ?? draftOppId; // you replied → drop it from the dock (the feed badge handles the green "✓")
+  if (pid) opps.delete(pid);
+  touchGoobi();
+  // Goobi beams when you reply — but NEVER when you're past the line (honest mirror:
+  // he refuses to celebrate going too fast; at ease-off he stays woozy instead).
+  // The first reply of a day that extends a streak earns a bigger 'cheer' (tada).
+  if (currentReplyPace(now).level !== "easeoff") {
+    const streak = replyStreak();
+    if (firstToday && streak >= 2) goobiReactLove(`${streak}-day streak!`, "love that you keep showing up", 3800);
+    else goobiReactLove("Love it!", "that's the good stuff", 3200);
+  }
+  safeSet({ [CONFIG.X_REPLY_LOG_KEY]: replyLog });
+  if (text.trim()) scheduleReplyVerification(); // manual confirms posting; RapidAPI still verifies the tweet + measures its outcome after the timeline updates
+  renderDock(); // update "N replies sent today" immediately
+  requestScan(); // flip this post's in-feed badge to the green "✓ Commented" call-out
+}
+
+function recordReplyAndNudge(text: string, opp?: Opp, angle?: string, draftStyle?: ReplyStyleId, replyAuthor?: string, confirmation?: "rapidapi" | "manual", before?: DraftFeatures): string | null {
+  const now = Date.now();
+  const displayAuthor = (replyAuthor || opp?.author || draftOppAuthor).replace(/^@+/, "");
+  const author = displayAuthor.toLowerCase();
+  const last = author ? replyLog.authors[author] : undefined;
+  const repeat = last != null && now - last < AUTHOR_REPEAT_TTL;
+  const norm = normalizeReply(text);
+  const recentNorms = replyLog.drafts.filter((d) => now - d.at < DRAFT_TTL).map((d) => d.norm);
+  const duplicate = isDuplicateReply(norm, recentNorms);
+  if (author) replyLog.authors[author] = now;
+  if (norm) replyLog.drafts.push({ norm, at: now });
+  replyLog.drafts = replyLog.drafts.filter((d) => now - d.at < DRAFT_TTL).slice(-DRAFT_MAX);
+  recordSentReply(text, opp, angle, now, confirmation, draftStyle, before); // pushes this reply onto the adaptive pace ledger
+  const pace = currentReplyPace(now);
+  return pickReplyNudge({ duplicate, repliesThisHour: pace.repliesThisHour, pacePressure: pace.pressure, repeatAuthor: repeat ? displayAuthor : null });
+}
+
+/** Start from an editable draft; every character in X is entered by the user. */
+async function handoffReply(text: string, copied = false, source?: DraftSource): Promise<void> {
+  if (inserting || pendingManualReply) return;
+  if (!text.replace(/\u200b/g, "").trim()) { toast("Write a draft before starting the typing challenge."); return; }
+  inserting = true;
+  try {
+    const opp = draftOppId ? opps.get(draftOppId) : undefined;
+    const target = buildReplyTarget(opp);
+    if (!target) { toast("This draft no longer has a post to reply to. Choose a reply spot again."); return; }
+    // No saved handle → use the account signed in on X, like the reply log does.
+    const ownerHandle = normalizeWatchHandle(await myHandle()) || normalizeWatchHandle(getSelf());
+    if (!ownerHandle) { toast("Couldn't tell which X account you're on. Set your X handle in Goobi, then try again."); return; }
+    if (getSelf() && normalizeWatchHandle(getSelf()) !== ownerHandle) { toast("Update your X handle in Goobi to match the account you’re using."); return; }
+    if (pendingManualReply || invalidated || !enabled || paused) return;
+    const postEl = findPost(target.postId, opp?.source === "feed" ? opp.text : undefined);
+    if (target.postId !== draftOppId || (source && (source.postId !== target.postId || source.owner && source.owner !== ownerHandle))) {
+      toast("This draft belongs to another post or account. Open a fresh draft."); return;
+    }
+    const before = editLearningOn && source?.owner === ownerHandle ? source.before : undefined;
+    pendingManualReply = { text, before, opp, angle: lastDraft?.angle, style: lastDraft?.style, author: target.author, target, ownerHandle, status: "ready" };
+    if (postEl) {
+      highlightReplyTarget(postEl);
+      postEl.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+      renderPendingManualReplyCard();
+      toast(copied ? "Draft copied. Open X’s Reply box, paste it, and review before you post." : "Open X’s Reply box and type along with the guide. Take your time.");
+    } else await openPendingReplyPost();
+  } finally {
+    inserting = false;
+  }
+}
+
+/** Current navigation truth for the review action. X virtualizes feed rows, so source alone is not
+ * enough: a feed-sourced post that has scrolled out of the DOM also needs the exact-status page. */
+function replyReviewNeedsPage(postId: string | null | undefined, opp?: Opp): boolean {
+  if (!postId) return true;
+  return !findPost(postId, opp?.source === "feed" ? opp.text : undefined);
+}
+
+interface HighlightedReplyPost {
+  el: HTMLElement;
+  outline: string;
+  outlinePriority: string;
+  outlineOffset: string;
+  outlineOffsetPriority: string;
+  boxShadow: string;
+  boxShadowPriority: string;
+  animation?: Animation;
+  timeout: number;
+}
+let highlightedReplyPost: HighlightedReplyPost | undefined;
+
+function clearReplyPostHighlight(): void {
+  const active = highlightedReplyPost;
+  if (!active) return;
+  highlightedReplyPost = undefined;
+  clearTimeout(active.timeout);
+  active.animation?.cancel();
+  if (!active.el.isConnected) return;
+  active.el.style.setProperty("outline", active.outline, active.outlinePriority);
+  active.el.style.setProperty("outline-offset", active.outlineOffset, active.outlineOffsetPriority);
+  active.el.style.setProperty("box-shadow", active.boxShadow, active.boxShadowPriority);
+}
+
+/** Temporarily call out the exact feed article without clicking or changing any X control. */
+function highlightReplyTarget(postEl: HTMLElement): void {
+  clearReplyPostHighlight();
+  const active: HighlightedReplyPost = {
+    el: postEl,
+    outline: postEl.style.getPropertyValue("outline"),
+    outlinePriority: postEl.style.getPropertyPriority("outline"),
+    outlineOffset: postEl.style.getPropertyValue("outline-offset"),
+    outlineOffsetPriority: postEl.style.getPropertyPriority("outline-offset"),
+    boxShadow: postEl.style.getPropertyValue("box-shadow"),
+    boxShadowPriority: postEl.style.getPropertyPriority("box-shadow"),
+    timeout: 0,
+  };
+  postEl.style.setProperty("outline", `3px solid ${ACCENT}`, "important");
+  postEl.style.setProperty("outline-offset", "-3px", "important");
+  postEl.style.setProperty("box-shadow", "0 0 0 5px rgba(214,154,92,.22), 0 0 30px rgba(214,154,92,.28)", "important");
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    active.animation = postEl.animate([
+      { boxShadow: "0 0 0 3px rgba(214,154,92,.18), 0 0 18px rgba(214,154,92,.2)" },
+      { boxShadow: "0 0 0 8px rgba(214,154,92,.3), 0 0 34px rgba(214,154,92,.38)" },
+      { boxShadow: "0 0 0 5px rgba(214,154,92,.22), 0 0 30px rgba(214,154,92,.28)" },
+    ], { duration: 900, iterations: 2, easing: "ease-in-out" });
+  }
+  active.timeout = window.setTimeout(() => {
+    if (highlightedReplyPost === active) clearReplyPostHighlight();
+  }, 5_000);
+  highlightedReplyPost = active;
+}
+
+/** Keep ranking metrics out of the reply voice, including for tracked accounts. */
+function draftOpportunityLine(opp?: Opp): string | undefined {
+  if (opp?.source !== "fresh-reach") return undefined;
+  return currentFreshReach(opp) ? "Fresh reach. Speak directly to the author." : "The opening has cooled. No urgency.";
+}
+
+interface DraftSource { postId: string; owner: string; before?: DraftFeatures; }
+function draftSource(text: string, postId: string, account: string): DraftSource {
+  const owner = account && account === inboundOwner ? account : "";
+  return { postId, owner, before: owner && editLearningOn ? draftFeatures(text) : undefined };
+}
+async function draftFor(req: DraftReq) {
+  if (!enabled || paused || invalidated || !contextOK()) return;
+  const generation = scoreGeneration;
+  const account = getSelf();
+  if (pendingManualReply) { renderPendingManualReplyCard(); toast("Finish or cancel the reply waiting for confirmation first."); return; }
+  req = { ...req, text: req.text.slice(0, X_PAYLOAD_LIMITS.text), context: req.context?.slice(0, X_PAYLOAD_LIMITS.context) };
+  const { author, text, context, oppId, angle, style, avatar, name, steer, isReplyToOwnPost: reqOwnReply } = req;
+  draftOppId = oppId ?? null;
+  draftOppAuthor = author;
+  // The picker lists ALL products when promoting (choose any); default-select the
+  // opp's best-fit product, else the user's default, else the first.
+  const candidates = angle === "promote" && xProducts.length ? xProducts : undefined;
+  let productIndex = req.productIndex;
+  // Re-resolve when unset OR out of range (e.g. a product was deleted/reordered
+  // after the index was chosen) so it never falls through to the all-products path.
+  if (candidates && (productIndex == null || productIndex < 0 || productIndex >= candidates.length)) {
+    const preferred = req.products?.[0]?.name;
+    const pi = preferred ? candidates.findIndex((p) => p.name === preferred) : -1;
+    productIndex = pi >= 0 ? pi : defaultProductIndex(candidates);
+  }
+  productIndex = productIndex ?? 0;
+  req = { ...req, productIndex };
+  lastDraft = req;
+  const requestSeq = ++draftRequestSeq;
+  // The product to weave in: the chosen one when promoting, else all (drafter picks).
+  const product = candidates ? productContext(candidates[productIndex]) : productContext(undefined);
+  const ui = { angle, style, avatar, name, products: candidates, productIndex, steer };
+  const root = ensurePanel();
+  paintPanel(root, author, text, { loading: true, ...ui });
+  goobiDrafting = true; refreshGoobi(); // Goobi thinks while Claude writes the reply
+  // Ground the drafter in what we already know about this opp (specificity = ranked variable).
+  const dOpp = oppId ? opps.get(oppId) : undefined;
+  const contribution = dOpp ? assessXContribution(dOpp) : undefined;
+  const groundedGuidance = contribution?.ready ? dOpp : undefined;
+  const ownReply = dOpp?.isReplyToOwnPost || reqOwnReply;
+  // The queue uses audience size and timing. The writer needs the conversation.
+  const tier = dOpp ? builderTierFor(dOpp) : 0;
+  const authorLine = tier === 2 ? "a two-way peer in the user's niche" : tier === 1 ? "a builder/community person" : undefined;
+  const threadLine = ownReply
+    ? "This is a direct comment on one of the user's own posts. Continue as the original poster. A short answer can be enough."
+    : undefined;
+  const opportunityLine = draftOpportunityLine(dOpp);
+  const resp = await send<{ reply?: string; error?: string }>({ type: "DRAFT_REPLY", ownerHandle: account && account === inboundOwner ? account : undefined, author, text, context, angle, style, product: product?.slice(0, X_PAYLOAD_LIMITS.product), steer: steer?.slice(0, X_PAYLOAD_LIMITS.steer), reason: groundedGuidance?.reason?.slice(0, X_PAYLOAD_LIMITS.reason), category: groundedGuidance?.category, anchor: groundedGuidance?.anchor, replyBrief: groundedGuidance?.replyBrief, authorLine, threadLine, opportunityLine });
+  if (requestSeq !== draftRequestSeq) return; // a newer choice or dismissal owns the panel
+  if (generation !== scoreGeneration || account !== getSelf() || invalidated || !contextOK() || !enabled || paused || panelRoot !== root) {
+    goobiDrafting = false; refreshGoobi(); return;
+  }
+  goobiDrafting = false; refreshGoobi();
+  if (resp?.error === "no-key") paintPanel(root, author, text, { note: "Add your Anthropic key in the Goobi panel to draft replies.", ...ui });
+  else if (!resp || resp.error) paintPanel(root, author, text, { note: resp?.error ? `Couldn't draft: ${friendlyErr(resp.error)}` : "Couldn't draft — the background didn't respond. Try again.", ...ui });
+  else paintPanel(root, author, text, { draft: resp.reply ?? "", ...ui });
+}
+
+/** The angle chips. Clicking re-drafts with that steer; clicking the active one
+ *  toggles it back off (neutral). Reuses lastDraft so post/context are kept. */
+function angleRow(active?: string): HTMLElement {
+  const row = document.createElement("div"); row.className = "angles";
+  // The learner's SOFT steer: star the angle whose replies measurably out-earn the user's average.
+  // Display-only — the model's per-post category still drives the default (fit is post-specific).
+  const fl = learnFeatures(replyLog.sent, Date.now());
+  for (const a of REPLY_ANGLES) {
+    const c = document.createElement("button");
+    c.className = "ang" + (active === a.id ? " on" : "");
+    const starred = fl.bestAngle === a.id;
+    c.textContent = starred ? `\u2605 ${a.label}` : a.label;
+    const starWhy = starred ? ` \u2605 Your measured-best angle: these replies earned ${fl.angles[0].rel.toFixed(1)}\u00D7 your average engagement (n=${fl.angles[0].n}, reach-normalized). Correlation, not causation.\n` : "";
+    c.title = starWhy + a.directive;
+    c.onclick = () => {
+      const d = lastDraft;
+      if (!d) return;
+      void draftFor({ ...d, angle: active === a.id ? undefined : a.id });
+    };
+    row.appendChild(c);
+  }
+  return row;
+}
+
+/** Delivery style is orthogonal to angle: it compresses whichever substantive move is active into
+ * a short, thread-opening reply. The whole component is one accessible toggle and re-drafts in place. */
+function replyStyleControl(active?: ReplyStyleId): HTMLElement {
+  const wrap = document.createElement("div"); wrap.className = "reply-style";
+  const style = REPLY_STYLES[0];
+  const on = active === style.id;
+  const button = document.createElement("button"); button.className = "spark" + (on ? " on" : "");
+  button.type = "button"; button.setAttribute("aria-pressed", String(on));
+  button.title = "Think through the exact post, then write one short, specific reply that gives the conversation somewhere useful to go.";
+  const mark = document.createElement("span"); mark.className = "spark-mark"; mark.textContent = "✦"; mark.setAttribute("aria-hidden", "true");
+  const copy = document.createElement("span"); copy.className = "spark-copy";
+  const label = document.createElement("b"); label.textContent = style.label;
+  const description = document.createElement("small"); description.textContent = style.description;
+  copy.append(label, description); button.append(mark, copy);
+  if (on) { const state = document.createElement("span"); state.className = "spark-state"; state.textContent = "On"; button.append(state); }
+  button.onclick = () => {
+    const d = lastDraft;
+    if (!d) return;
+    communitySparkOn = !on;
+    safeSet({ [CONFIG.X_COMMUNITY_SPARK_KEY]: communitySparkOn });
+    void draftFor({ ...d, style: preferredReplyStyle() });
+  };
+  wrap.append(button);
+  return wrap;
+}
+
+/** Product picker, shown when the active angle is Promote: pick which product to plug. */
+function productRow(candidates: ProductItem[], selected: number): HTMLElement {
+  const row = document.createElement("div"); row.className = "prods";
+  const lbl = document.createElement("span"); lbl.className = "plabel"; lbl.textContent = "Promote:"; row.append(lbl);
+  candidates.forEach((p, i) => {
+    const c = document.createElement("button");
+    c.className = "ang" + (i === selected ? " on" : "");
+    c.textContent = p.name;
+    c.title = p.blurb || p.name;
+    c.onclick = () => { const d = lastDraft; if (d) void draftFor({ ...d, productIndex: i }); };
+    row.appendChild(c);
+  });
+  return row;
+}
+
+function openDraftFromEl(el: HTMLElement) {
+  const info = statusInfo(el);
+  const meta = info ? (opps.get(info.id) ?? seen.get(info.id)) : undefined;
+  void draftFor({ author: info?.author || "this post", text: outerText(el), context: quotedText(el), oppId: info?.id, angle: initialAngle(meta?.category), style: preferredReplyStyle(), avatar: avatarUrl(el), products: meta?.products, name: displayName(el), isReplyToOwnPost: meta?.isReplyToOwnPost || isReplyToOwnPost(el) });
+}
+
+function paintPanel(root: ShadowRoot, author: string, text: string, opts: { loading?: boolean; note?: string; draft?: string; angle?: string; style?: ReplyStyleId; avatar?: string; name?: string; products?: ProductItem[]; productIndex?: number; steer?: string }) {
+  root.replaceChildren();
+  const p = document.createElement("div"); p.className = "p";
+  p.setAttribute("role", "dialog"); p.setAttribute("aria-modal", "false"); p.setAttribute("aria-labelledby", "goobi-draft-title");
+  const h = document.createElement("div"); h.className = "h";
+  const th = document.createElement("div"); th.className = "th";
+  if (opts.avatar) { const av = document.createElement("img"); av.className = "pav"; av.src = opts.avatar; av.alt = ""; av.referrerPolicy = "no-referrer"; av.onerror = () => av.remove(); th.append(av); }
+  const t = document.createElement("div"); t.className = "t"; t.id = "goobi-draft-title"; t.textContent = `Reply to ${opts.name || "@" + author}`;
+  th.append(t);
+  const x = document.createElement("button"); x.className = "x"; x.textContent = "✕"; x.setAttribute("aria-label", "Close draft panel"); x.title = "Close (Escape)"; x.onclick = () => dismissPanel();
+  h.append(th, x);
+  const ctx = document.createElement("div"); ctx.className = "ctx"; ctx.textContent = text;
+  p.append(h, ctx);
+  const repeatState = repeatAuthorWarning({
+    authorHandle: author,
+    recentAuthorReplies: recentRepliesTo(author, Date.now()),
+    lastAuthorReplyAt: replyLog.authors[author.replace(/^@+/, "").toLowerCase()],
+  }, Date.now());
+  if (repeatState) {
+    const repeat = document.createElement("div"); repeat.className = "repeat-warn";
+    repeat.textContent = `You replied to @${author.replace(/^@+/, "")} ${repeatState.label}. Goobi lowered this spot's score to encourage account spread. Continue only for a real ongoing conversation.`;
+    p.append(repeat);
+  }
+  p.append(angleRow(opts.angle));
+  p.append(replyStyleControl(opts.style));
+  if (opts.angle === "promote" && opts.products && opts.products.length) p.append(productRow(opts.products, opts.productIndex ?? 0));
+  if (opts.loading) {
+    const l = document.createElement("div"); l.className = "load"; l.textContent = opts.style === "community-spark" ? "Finding the sharpest community reply…" : "Drafting in your voice…"; p.append(l);
+  } else if (opts.note) {
+    const n = document.createElement("div"); n.className = "load"; n.textContent = opts.note; p.append(n);
+  } else {
+    const ta = document.createElement("textarea"); ta.className = "ta"; ta.rows = opts.style === "community-spark" ? 3 : 5; ta.value = opts.draft ?? ""; ta.setAttribute("aria-label", "Reply draft");
+    const draftOpp = draftOppId ? opps.get(draftOppId) : undefined;
+    const opensPostPage = replyReviewNeedsPage(draftOppId, draftOpp);
+    const insert = document.createElement("button"); insert.className = "b primary"; insert.textContent = opensPostPage
+      ? "Open post & start typing ↗"
+      : "Start typing challenge";
+    insert.title = opensPostPage
+      ? "Open the exact post in this tab and type your reply with a live guide."
+      : "Scroll to this post and type your reply in X with a live guide.";
+    insert.style.width = "100%"; insert.style.marginTop = "10px"; insert.style.boxSizing = "border-box";
+    const source = draftSource(ta.value, draftOppId ?? "", getSelf());
+    insert.onclick = () => void handoffReply(ta.value, false, source);
+    // Copy-and-paste path: copy inside the click (clipboard needs the gesture), then the same
+    // scroll/highlight handoff as the typing guide. The user pastes into X's Reply box themselves.
+    const copyGo = document.createElement("button"); copyGo.className = "b"; copyGo.textContent = opensPostPage ? "Copy & open post ↗" : "Copy & go to post";
+    copyGo.title = "Copy the draft, then jump to the post so you can paste it into X's Reply box yourself.";
+    copyGo.style.width = "100%"; copyGo.style.marginTop = "6px"; copyGo.style.boxSizing = "border-box";
+    copyGo.onclick = () => {
+      const text = ta.value;
+      if (!text.replace(/\u200b/g, "").trim()) { toast("Write a draft before copying it."); return; }
+      void navigator.clipboard.writeText(text).then(
+        () => handoffReply(text, true, source),
+        () => { toast("Couldn't copy automatically. Select the draft and copy it yourself."); return handoffReply(text, false, source); },
+      );
+    };
+    // Steering: type how to nudge the reply, then Regenerate (or Enter) re-drafts with it.
+    const steer = document.createElement("input"); steer.className = "steer"; steer.type = "text"; steer.maxLength = X_PAYLOAD_LIMITS.steer;
+    steer.placeholder = opts.style === "community-spark" ? "Steer the spark — drier, warmer, sharper…" : "Steer it — e.g. punchier, ask a question, less formal…";
+    steer.value = opts.steer ?? "";
+    const row = document.createElement("div"); row.className = "row";
+    const regen = document.createElement("button"); regen.className = "b"; regen.textContent = "↻ Regenerate";
+    regen.title = "Re-draft — applies the steer above if you've typed one";
+    const regenerate = () => { if (lastDraft) void draftFor({ ...lastDraft, steer: steer.value.trim() || undefined }); };
+    regen.onclick = regenerate;
+    steer.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); regenerate(); } };
+    row.append(regen);
+    const foot = document.createElement("div"); foot.className = "foot";
+    foot.id = "goobi-reply-hint";
+    ta.setAttribute("aria-describedby", foot.id);
+    const updateHint = () => {
+      foot.textContent = replyQualityWarning(ta.value, text) ?? "Edit until it sounds like you. You choose what to post.";
+    };
+    updateHint();
+    ta.oninput = updateHint;
+    p.append(ta, insert, copyGo, steer, row, foot);
+    requestAnimationFrame(() => { if (panelRoot === root) ta.focus(); });
+  }
+  root.appendChild(overlayFrame(p, "draft"));
+  if (opts.loading || opts.note) requestAnimationFrame(() => { if (panelRoot === root) x.focus(); });
+}
+
+export function toast(msg: string) {
+  const host = document.createElement("div");
+  Object.assign(host.style, { position: "fixed", top: "50%", left: "50%", transform: "translate(-50%, -50%)", zIndex: "2147483647", pointerEvents: "none" } as Partial<CSSStyleDeclaration>);
+  const root = host.attachShadow({ mode: "closed" });
+  const d = document.createElement("div");
+  Object.assign(d.style, { background: "#1d1812", color: "#f3ead9", border: "0.5px solid rgba(214,154,92,.18)", borderRadius: "10px", padding: "10px 14px", font: "12.5px -apple-system, system-ui, sans-serif", maxWidth: "320px", boxShadow: "0 12px 40px rgba(0,0,0,.5)" } as Partial<CSSStyleDeclaration>);
+  d.textContent = msg;
+  d.setAttribute("role", "status"); d.setAttribute("aria-live", "polite"); // announce transient toasts to screen readers
+  root.appendChild(d);
+  document.documentElement.appendChild(host);
+  setTimeout(() => host.remove(), 6000);
+}
+
+/* ---------- opportunities dock (always-on, ranked top posts) ---------- */
+
+const DOCK_CSS = dockStyles(ACCENT, INK);
+
+let dockHost: HTMLElement | null = null;
+let dockRoot: ShadowRoot | null = null;
+/** True when the user is typing in a dock input (filter, idea editor, target-reply). Ambient
+ *  re-renders (reach completions, timers, cross-tab syncs) must skip renderDock while this holds,
+ *  or a full rebuild yanks the caret out from under them. (The draft-panel steer lives in a
+ *  separate shadow host and is already immune.) */
+function dockInputFocused(): boolean {
+  const el = dockRoot?.activeElement as HTMLElement | null;
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA");
+}
+/** Map a raw broker/API error string ("anthropic 401", "bad-output", …) to something a user can act
+ *  on, instead of leaking the status code. */
+function friendlyErr(raw?: string): string {
+  const s = (raw || "").toLowerCase();
+  if (/no-key/.test(s)) return "add your Anthropic key in the side panel first";
+  if (/author-continuity/.test(s)) return "the draft made an unsupported claim about your experience; add your current take and try again";
+  if (/spark-quality/.test(s)) return "couldn’t find a short, specific reply. Try another angle";
+  if (/ungrounded-contribution/.test(s)) return "the draft needs a more grounded contribution; add a real detail or try another angle";
+  if (/jev-key-required|jev-analysis-consent-required/.test(s)) return "set up Jev fast analysis in Goobi settings, or switch analysis back to Claude";
+  if (/jev-http-40[13]/.test(s)) return "check your TypeSafe key in Goobi settings";
+  if (/jev-http-429|jev-cooldown/.test(s)) return "Jev is rate limited; wait a minute before scanning again";
+  if (/^jev-/.test(s)) return "Jev analysis is unavailable. Retry or switch to Claude in Goobi settings";
+  if (/anthropic-(?:queue-timeout|busy)/.test(s)) return "other drafts are still running, try again shortly";
+  if (/anthropic-timeout/.test(s)) return "the model took too long, try again";
+  if (/anthropic-cancelled/.test(s)) return "this request was cancelled after your settings changed";
+  if (/anthropic-output-truncated/.test(s)) return "the draft was incomplete, try generating it again";
+  if (/anthropic-output-refused/.test(s)) return "the model could not draft a response to this post";
+  if (/x-disabled/.test(s)) return "enable the X copilot and review data use in the side panel";
+  if (/x-paused/.test(s)) return "resume the X copilot before drafting";
+  if (/40[13]/.test(s)) return "your Anthropic key looks invalid or expired, check it in the side panel";
+  if (/429/.test(s)) return "rate limited, give it a minute and try again";
+  if (/insufficient|credit|billing|402/.test(s)) return "your Anthropic account looks out of credit";
+  if (/overload|529|503|500/.test(s)) return "the model is busy right now, try again in a moment";
+  if (/bad-output/.test(s)) return "the model returned an unreadable response, try again";
+  return raw || "something went wrong, try again";
+}
+function ensureDock(): ShadowRoot {
+  if (dockHost?.isConnected && dockRoot) return dockRoot;
+  dockHost = document.createElement("div");
+  Object.assign(dockHost.style, { position: "fixed", bottom: "18px", left: "18px", zIndex: "2147483646" } as Partial<CSSStyleDeclaration>);
+  dockRoot = dockHost.attachShadow({ mode: "closed" });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(DOCK_CSS);
+  dockRoot.adoptedStyleSheets = [sheet];
+  trapKeys(dockHost); // same: keep X shortcuts off the dock's filter / playground inputs
+  document.documentElement.appendChild(dockHost);
+  return dockRoot;
+}
+
+/** Free mode stays in the side panel. Until setup is complete, listen only for
+ * a change to the gate. No post reads, page observers or injected setup UI. */
+function watchSetupGate(): void {
+  const change = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+    if (area !== "local" || ![CONFIG.X_DATA_CONSENT_KEY, CONFIG.ANTHROPIC_KEY_KEY, CONFIG.X_COPILOT_KEY].some(k => changes[k])) return;
+    chrome.storage.onChanged.removeListener(change);
+    void boot();
+  };
+  chrome.storage.onChanged.addListener(change);
+}
+
+/* ---------- author reach (Twttr X-data API, best-effort enrichment) ---------- */
+
+/** handle(lower) -> follower lookup. `followers` set once known; `pending`
+ *  while a request is in flight; `failed` + `at` to back off transient misses. */
+export const authorReach = new Map<string, { followers?: number; following?: number; bio?: string; at: number; pending?: boolean; failed?: boolean }>();
+const reachQueue: string[] = [];
+let reachInFlight = 0;
+let reachLookups = 0;            // lookup attempts this session (a failed author may retry after REACH_FAIL_TTL)
+const REACH_CONCURRENCY = 4;     // gentle on the 10 req/sec budget
+const REACH_CAP = 80;            // per-session ceiling — bounds cost
+const REACH_FAIL_TTL = 600_000;  // re-try a failed lookup after 10 min
+const reachProfileComplete = (e?: { followers?: number; following?: number; bio?: string }): boolean =>
+  e?.followers != null && e.following != null && e.bio != null;
+
+/** The known follower count for an opp's author, from a live lookup or (for
+ *  search-discovered opps) the count the search response already carried. */
+function knownFollowers(o: Opp): number | undefined {
+  return authorReach.get(o.author.toLowerCase())?.followers ?? o.followers;
+}
+
+/** Fresh reach is live evidence, not a permanent badge. `source` records how the post entered the
+ * queue; this helper rechecks the current age, known reply competition, audience band, and author
+ * spread whenever the UI or drafter is about to make a Fresh claim. */
+function currentFreshReach(o: Opp, now = Date.now()) {
+  if (o.source !== "fresh-reach") return null;
+  const handle = o.author.replace(/^@+/, "").toLowerCase();
+  return freshReachCandidate({
+    id: o.id, author: o.author, text: o.text, postedAt: o.postedAt,
+    observedAt: o.freshReach?.observedAt,
+    followers: knownFollowers(o), likes: o.likes, replies: o.replies, reposts: o.reposts,
+    quotes: o.quotes, views: o.views, isReply: false,
+  }, myFollowers, now, replyLog.authors[handle]);
+}
+
+function freshReachKindLabel(kind: FreshReachOpportunityKind): string {
+  if (kind === "breakout") return "Breakout pace";
+  if (kind === "major-early") return "Major account · early";
+  return "Early + open";
+}
+
+function freshReachMetricFacts(o: Opp, live: NonNullable<ReturnType<typeof currentFreshReach>>): string[] {
+  const facts = [
+    `${live.ageMinutes}m old`,
+    `${o.replies} ${o.replies === 1 ? "reply" : "replies"}`,
+  ];
+  if (o.views != null) facts.push(`${fmtCount(o.views)} views${live.signals.viewsPerMinute != null ? ` · ~${fmtCount(Math.round(live.signals.viewsPerMinute))}/min avg` : ""}`);
+  if (live.signals.engagements != null) facts.push(`${fmtCount(live.signals.engagements)} likes + reposts + quotes`);
+  facts.push(`${live.sizeMultiple.toFixed(1)}× your audience`);
+  return facts;
+}
+
+/** Live Fresh-specific ordering. This answers comparative opportunity, not predicted impressions. */
+function currentFreshOpeningScore(o: Opp, now = Date.now()): number {
+  const live = currentFreshReach(o, now);
+  if (!live || !freshReachContentEligible(o)) return 0;
+  return freshReachOpeningScore({
+    contentFit: o.score,
+    observedOpportunity: live.opportunity,
+    momentum: opportunityMomentum(o.id, now)?.score,
+  });
+}
+
+function bestFreshOpening(items: readonly Opp[], now = Date.now()): { opp: Opp; score: number } | undefined {
+  let best: { opp: Opp; score: number } | undefined;
+  for (const opp of items) {
+    const score = currentFreshOpeningScore(opp, now);
+    if (score > 0 && (!best || score > best.score || (score === best.score && (opp.postedAt ?? 0) > (best.opp.postedAt ?? 0)))) best = { opp, score };
+  }
+  return best;
+}
+
+/** Queue a follower lookup for `handle` if we don't already have/aren't fetching
+ *  it. Deduped, capped, and short-circuited when the X-data API isn't configured. */
+function maybeFetchReach(handle?: string): void {
+  if (invalidated || twttrUnconfigured || reachLookups >= REACH_CAP) return;
+  const key = (handle || "").toLowerCase();
+  if (!key) return;
+  const e = authorReach.get(key);
+  if (e && (e.pending || reachProfileComplete(e))) return;
+  if (e?.failed && Date.now() - e.at < REACH_FAIL_TTL) return;
+  if (reachQueue.includes(key)) return;
+  reachQueue.push(key);
+  pumpReach();
+}
+
+function pumpReach(): void {
+  if (invalidated) { reachQueue.length = 0; return; } // context gone — don't attempt sendMessage
+  while (reachInFlight < REACH_CONCURRENCY && reachQueue.length && reachLookups < REACH_CAP && !twttrUnconfigured) {
+    const key = reachQueue.shift()!;
+    const cur = authorReach.get(key);
+    if (reachProfileComplete(cur)) continue;
+    reachInFlight++; reachLookups++;
+    authorReach.set(key, { ...cur, pending: true, at: Date.now() });
+    void send<{ ok?: boolean; data?: unknown; error?: string }>({ type: "TWTTR_GET", path: "user", query: { username: key } })
+      .then((resp) => {
+        if (resp?.error === "no-twttr-config") { twttrUnconfigured = true; authorReach.delete(key); return; }
+        if (resp?.error?.startsWith("budget-")) { authorReach.set(key, { failed: true, at: Date.now() }); reachLookups--; return; } // no network spent: free the cap slot, back off via the fail-TTL
+        const u = resp?.ok ? parseUser(resp.data) : null;
+        if (u && u.followers >= 0) authorReach.set(key, { followers: u.followers, following: u.following, bio: u.bio, at: Date.now() });
+        else authorReach.set(key, { failed: true, at: Date.now() });
+      })
+      .catch(() => authorReach.set(key, { failed: true, at: Date.now() }))
+      .then(() => schedulePersistReach())
+      .finally(() => { reachInFlight--; if (!dockInputFocused()) renderDock(); pumpReach(); }); // don't rebuild the dock (losing the user's caret) mid-type; the next render picks up the reach data
+  }
+}
+
+function freshnessFactor(postedAt?: number): number {
+  return replyFreshness(postedAt, Date.now());
+}
+/** 0 = not a builder peer · 1 = reciprocal builder peer · 2 = and in your niche.
+ *  From the author's fetched bio + following/followers ratio — 0 until we've pulled
+ *  their profile (so it only ever lifts authors we actually know are peers). */
+function builderTierFor(o: Opp): 0 | 1 | 2 {
+  const e = authorReach.get(o.author.toLowerCase());
+  if (!e?.bio) return 0;
+  const f = e.followers ?? o.followers;
+  const ratio = e.following != null && f ? e.following / Math.max(f, 1) : undefined;
+  return builderTier(e.bio, xNiche, ratio);
+}
+
+let _authorSignalMemo: { key: string; accounts: ReturnType<typeof aggregateAccounts>["accounts"] } = { key: "", accounts: {} };
+function authorSignals(now: number): ReturnType<typeof aggregateAccounts>["accounts"] {
+  const key = `${inboundRevision}:${replyLog.ownerHandle}:${replyLog.sent.length}:${Math.floor(now / 3_600_000)}`;
+  if (_authorSignalMemo.key !== key) {
+    // Rebuild the approximate join from observable events. This also stops old inflated
+    // authorReplied flags, pending drafts and stale accounts influencing new choices.
+    const confirmed = replyLog.sent.filter((r) => isConfirmedReply(r) && r.at <= now && now - r.at <= 60 * DAY_MS)
+      .map((r) => ({ ...r, outcome: r.outcome && { ...r.outcome, authorReplied: undefined } }));
+    fillAuthorReplied(inbound, confirmed);
+    _authorSignalMemo = { key, accounts: aggregateAccounts(confirmed, now).accounts };
+  }
+  return _authorSignalMemo.accounts;
+}
+
+/** Concentration pauses broad boosts. Keep verified original visits separate for the relationship score. */
+let _supporterMemo: { key: string; map: Record<string, SupporterInput> } = { key: "", map: {} };
+function supporterSignals(now: number): Record<string, SupporterInput> {
+  const key = `${inboundRevision}:${replyLog.ownerHandle}:${replyLog.sent.length}:${Math.floor(now / 3_600_000)}`;
+  if (_supporterMemo.key === key) return _supporterMemo.map;
+  const map: Record<string, SupporterInput> = Object.create(null);
+  const confirmed = inboundOwner && inboundOwner === replyLog.ownerHandle
+    ? replyLog.sent.filter((s) => s.author && s.at <= now && isConfirmedReply(s)) : [];
+  const outbound = confirmed.map((s) => s.author as string);
+  const returns = originalReturns(inbound, confirmed, inboundOwner, now, xSurfaceRisk);
+  const paused = !!reciprocalConcentration(inbound, outbound, now);
+  const sup = aggregateSupporters(inbound, now, xSurfaceRisk);
+  const rel = fuseMutual({ accounts: inboundOwner && inboundOwner === replyLog.ownerHandle ? authorSignals(now) : {}, muInvest: 0 }, sup);
+  for (const [handle, a] of Object.entries(sup.supporters)) {
+    map[handle] = { weight: a.replyDays ? a.replyWeight : a.nSup, lastAt: a.lastReplyAt || a.lastAt, replyDays: a.replyDays, paused,
+      originalPosts: a.originalPosts, originalDays: a.originalDays, originalWeight: a.originalWeight,
+      lastOriginalAt: a.lastOriginalAt, returns: returns[handle],
+      mutual: a.replyDays >= 2 && rel[handle]?.rel === "mutual" };
+  }
+  _supporterMemo = { key, map };
+  return map;
+}
+
+function recentRepliesTo(handle: string, now: number): number {
+  const h = handle.replace(/^@+/, "").toLowerCase();
+  const since = now - 7 * DAY_MS;
+  return replyLog.sent.filter((r) => r.at >= since && r.at <= now && isConfirmedReply(r) && r.author?.replace(/^@+/, "").toLowerCase() === h).length;
+}
+
+/** The inspectable recommendation behind both the ordering and the row copy. */
+function recommendationFor(o: Opp, now = Date.now()): ReplyRecommendation {
+  const handle = o.author.replace(/^@+/, "").toLowerCase();
+  const reach = authorReach.get(handle);
+  const sameOwner = !!inboundOwner && inboundOwner === replyLog.ownerHandle;
+  const history = sameOwner ? authorSignals(now)[handle] : undefined;
+  const contribution = assessXContribution(o);
+  return recommendReply({
+    authorHandle: o.author,
+    modelFit: o.score,
+    contributionEligible: contribution.eligible,
+    contributionReason: contribution.reason,
+    postedAt: o.postedAt,
+    replies: o.replies,
+    authorFollowers: knownFollowers(o),
+    authorFollowing: reach?.following,
+    myFollowers: myFollowers || undefined,
+    reachCeiling: myFollowers ? bandHiFor(myFollowers) : undefined,
+    peerTier: builderTierFor(o),
+    connection: connectionEvidence(relationshipMemory, inboundOwner, o.author, now),
+    history: history ? { replies: history.replies, backs: history.backs, nEff: history.nEff } : undefined,
+    recentAuthorReplies: sameOwner ? recentRepliesTo(o.author, now) : 0,
+    lastAuthorReplyAt: sameOwner ? replyLog.authors[handle] : undefined,
+    isReplyToOwnPost: o.isReplyToOwnPost,
+    supporter: supporterSignals(now)[handle],
+  }, now);
+}
+
+/** Baseline recommendation value, excluding optional outcome-learning and momentum. */
+function effectiveScore(o: Opp): number { return recommendationFor(o).priority; }
+
+// The optional closed-loop tilt stays separate from the baseline recommendation logged in
+// SentRecord.score. That lets fitCorr test whether the explainable policy aligns with outcomes before
+// per-account payoff can reorder it. Off by default and neutral until the measured-data gates pass.
+let _multMemo: { key: string; mult: Record<string, number> } = { key: "", mult: {} };
+function invalidateLearnedMults(): void { _multMemo = { key: "", mult: {} }; _authorSignalMemo = { key: "", accounts: {} }; _supporterMemo = { key: "", map: {} }; }
+function learnedMults(): Record<string, number> {
+  const key = `${replyLog.sent.length}:${Math.floor(Date.now() / DAY_MS)}`; // rebuild on a new reply or a day roll (settled outcomes update daily); keeps the sort comparator O(1)
+  if (_multMemo.key !== key) _multMemo = { key, mult: accountRankMultipliers(replyLog.sent, Date.now()).mult };
+  return _multMemo.mult;
+}
+/** Recommendation tilted by opt-in measured outcomes and short-lived post momentum. */
+function rankScore(o: Opp, now = Date.now()): number {
+  const learned = recommendationFor(o, now).priority * (learnLoopOn ? (learnedMults()[o.author.toLowerCase()] ?? 1) : 1);
+  return applyMomentum(learned, opportunityMomentum(o.id, now));
+}
+
+/** "Easy replies" ranking — short, answerable posts you can reply to fast and
+ *  early: favors short text, a genuine question, few existing replies, freshness. */
+function easyScore(o: Opp): number {
+  if (!assessXContribution(o).eligible) return 0;
+  const len = o.text.length;
+  const short = len < 120 ? 1 : len < 220 ? 0.6 : 0.3;
+  const question = /\?\s*$|\b(how|what|why|which|who|when|where|anyone|recommend|thoughts|favou?rite)\b/i.test(o.text) ? 1 : 0.4;
+  const early = o.replies == null ? 0.7 : o.replies < 5 ? 1 : o.replies < 30 ? 0.7 : 0.3;
+  const fresh = freshnessFactor(o.postedAt);
+  // Still weight genuine fit so spam doesn't top the "easy" list.
+  return (short * 0.38 + question * 0.3 + early * 0.22 + fresh * 0.1) * (0.55 + 0.45 * o.score);
+}
+
+type DockSort = "best" | "recent" | "reach" | "easy";
+let dockSort: DockSort = "best";
+type DockView = "daily" | "replies" | "comments" | "ideas" | "targets";
+let dockView: DockView = "daily";
+interface IdeaSource { handle: string; id: string; text: string; likes?: number; reposts?: number; views?: number; } // the real over-performing post we remixed
+interface IdeaGrade { tier: "strong" | "ok" | "weak"; lever?: string; callout?: string; fixable?: boolean; } // per-idea quality call-out from the judge (distinct from the virality band = source reach)
+interface IdeaRecord {
+  id: string; text: string; source: string; pattern: string; why: string;
+  origin?: "seed" | "generated"; // old persisted records predate this field and are treated as generated
+  shape?: Shape; // code-classified at creation — links the model's "pattern" to the measured shape table
+  band?: Band; basis?: string; sortScore?: number; // honest virality (band cites the source's real rank)
+  grade?: IdeaGrade;                               // the quality tier + call-out surfaced on the row
+  virality?: number;                               // legacy: old persisted records render via a fallback
+  src?: IdeaSource; pinned?: boolean; status: "working" | "posted";
+  remindAt?: number;   // draft-and-remind: when the user asked to be nudged to ship this
+  remindedAt?: number; // when the one-shot due toast fired (the chip + badge stay until acted on)
+  createdAt: number; lastEditedAt: number; postedAt?: number;
+  publication?: IdeaPublication; // exact, unique RapidAPI match to the real post + latest measured outcome
+}
+let ideaQueue: IdeaRecord[] = [];          // persisted drafts queue (X_IDEAS_KEY): working drafts + shipped
+const expandedIdeas = new Set<string>();   // idea ids expanded into the in-place editor (single-open)
+let ideasInsightsOpen = false;             // the Post-ideas header's insight rows (explainer + batch shapes + measured signal + biggest gainer) — collapsed by default so the idea LIST gets the room
+const expandedSources = new Set<string>(); // idea ids whose source-post proof is expanded
+const ideaBusy = new Set<string>();        // ids currently being rewritten (per-idea steer)
+const ideaUndo = new Map<string, string>(); // id → prior text, for one-level undo after a steer
+const remindPickerOpen = new Set<string>(); // idea ids with the remind-me slot picker open (session)
+let shippedOpen = false;                   // the collapsed "Shipped" section
+let ideaSeq = 0;
+let ideasLoading = false;
+let ideasError: string | undefined;
+let roughIdea = "";
+let roughBusy = false;
+let roughError: string | undefined;
+let clearIdeasArmed = false;
+let clearIdeasTimer: number | undefined;
+let clearedSuggestions: IdeaRecord[] = [];
+const IDEAS_MAX = 30;
+function newIdeaId(): string { return "i" + Date.now().toString(36) + (ideaSeq++).toString(36); }
+
+function profileStateForCurrentOwner(): ProfileState | undefined {
+  const owner = (freshReachWatchStore.ownerHandle || learn.handle || selfHandle).replace(/^@+/, "").toLowerCase();
+  const measured = (profileState?.ownerHandle || "").replace(/^@+/, "").toLowerCase();
+  return owner && measured === owner ? profileState : undefined;
+}
+function persistIdeas(): void {
+  if (ideaQueue.length > IDEAS_MAX) { // prune oldest, keeping working over posted
+    ideaQueue.sort((a, b) => (a.status === "working" ? 1 : 0) - (b.status === "working" ? 1 : 0) || a.createdAt - b.createdAt);
+    ideaQueue = ideaQueue.slice(ideaQueue.length - IDEAS_MAX);
+  }
+  safeSet({ [CONFIG.X_IDEAS_KEY]: ideaQueue });
+}
+
+/** Attribute ideas to real own posts without another API call. Exact unique text only: no fuzzy
+ * guess is allowed to move a draft or teach the generator. Returns true when history changed. */
+function reconcileIdeasWithOwnPosts(now = Date.now()): boolean {
+  if (!ownStats?.length || !ideaQueue.length) return false;
+  const result = reconcileIdeaPublications(ideaQueue, ownStats, now);
+  if (!result.changed) return false;
+  ideaQueue = result.ideas;
+  persistIdeas();
+  if (result.matched) toast(`${result.matched === 1 ? "A post" : `${result.matched} posts`} matched on X — outcome tracking is now live.`);
+  return true;
+}
+
+/** Turn one user-owned seed into one editable post. This intentionally reuses the
+ * existing scoped rewrite message: no niche search, source attribution, or new
+ * background capability is needed. */
+async function polishRoughIdea(): Promise<void> {
+  const seed = roughIdea.trim();
+  if (!seed || roughBusy) return;
+  roughBusy = true; roughError = undefined; renderDock();
+  goobiDrafting = true; refreshGoobi();
+  try {
+    const resp = await send<{ text?: string; error?: string }>({
+      type: "POST_IDEA_REWRITE",
+      text: seed,
+      steer: "Turn this rough idea into one complete, natural X post in my voice, under 280 characters. Preserve my actual point and concrete details. Start directly with the useful thought and cut filler. No quotation marks or apostrophes and very few commas. Do not invent facts, numbers, experiences, or claims. Return only the post.",
+    });
+    if (resp?.error === "no-key") { roughError = "Add your Anthropic key in the Goobi panel to polish this idea."; return; }
+    if (!resp?.text?.trim()) { roughError = resp?.error === "anthropic-output-truncated" ? "The draft was cut off after a retry. Your idea is safe. Try again or shorten the input." : resp?.error ? `Couldn't polish it: ${friendlyErr(resp.error)}. Your idea is still here.` : "Couldn't polish that idea. Your idea is still here. Try adding a little more detail."; return; }
+    const now = Date.now();
+    const rec: IdeaRecord = {
+      id: newIdeaId(), text: resp.text.trim(), source: "Your rough idea", pattern: "original thought",
+      why: "Built from your rough idea — edit anything before you post.", shape: classifyShape(resp.text),
+      band: "Niche", basis: "Your original idea — no reach prediction until it ships.",
+      origin: "seed", status: "working", createdAt: now, lastEditedAt: now,
+    };
+    ideaQueue = [rec, ...ideaQueue]; if (roughIdea.trim() === seed) roughIdea = ""; persistIdeas();
+    ideaUndo.set(rec.id, seed); // The original thought remains one click away.
+    expandedIdeas.clear(); expandedIdeas.add(rec.id);
+  } catch {
+    roughError = "Couldn't polish this yet. Your rough idea is still here.";
+  } finally {
+    roughBusy = false; goobiDrafting = false; refreshGoobi(); renderDock();
+  }
+}
+
+function clearWorkingIdeas(): void {
+  const removable = ideaQueue.filter((i) => i.status === "working" && i.origin !== "seed");
+  if (!removable.length) return;
+  if (!clearIdeasArmed) {
+    clearIdeasArmed = true; renderDock();
+    if (clearIdeasTimer) clearTimeout(clearIdeasTimer);
+    clearIdeasTimer = window.setTimeout(() => { clearIdeasArmed = false; clearIdeasTimer = undefined; renderDock(); }, 5000);
+    return;
+  }
+  if (clearIdeasTimer) clearTimeout(clearIdeasTimer);
+  clearIdeasTimer = undefined; clearIdeasArmed = false;
+  clearedSuggestions = removable;
+  ideaQueue = ideaQueue.filter((i) => i.status === "posted" || i.origin === "seed");
+  expandedIdeas.clear(); expandedSources.clear(); ideaUndo.clear(); persistIdeas(); renderDock();
+  toast("Suggestions cleared. Your drafts and posted history are safe.");
+}
+
+function undoClearSuggestions(): void {
+  if (!clearedSuggestions.length) return;
+  ideaQueue = [...clearedSuggestions, ...ideaQueue]; clearedSuggestions = []; persistIdeas(); renderDock();
+  toast("Suggestions restored.");
+}
+let goobiIdeasHandle: GoobiHandle | null = null; // the big dancing Goobi shown while ideas generate
+let goobiIdeasTimer: number | undefined;
+let kebabOpen = false; // the ⋮ overflow menu (Pause / Find spots / Clear all)
+// Relationship analytics stay secondary. The actionable reply/mention queue is now the top-level
+// Comments workspace; this accordion only holds who-you-show-up-with / who-shows-up-for-you.
+type RelTab = "invest" | "supporters" | null;
+// Collapsed by DEFAULT so the reply-spots list is visible the moment you open the dock — the count
+// badges do the notifying; you tap a tab only when you want its body. (Open-by-default pushed the
+// reply queue off-screen.)
+let relTab: RelTab = null;
+let todayOpen = false; // the Today strip's full detail (cue/shape/dots/callout) — collapsed to summary+coach by default
+let relationshipsOpen = false; // secondary relationship analytics stay behind one compact disclosure
+let replyToolsOpen = false;    // sort + filter are contextual tools, not permanent chrome
+
+let goobiReactUntil = 0;                          // transient reaction window (happy/cheer)
+let goobiReactMood: GoobiMood = "happy";
+let goobiReactCopy: [string, string] = ["Nice reply!", "that's the good stuff"];
+let goobiSearchUntil = 0;                         // "searching" window after a manual rescan
+let goobiLastSeen = 0;                            // last active use (persisted)
+let goobiWelcomeBack = false;                     // set at boot when you've been away a while
+let goobiDrafting = false;                        // a reply is being drafted (Claude)
+let goobiDockHandle: GoobiHandle | null = null;   // the live dock/pill Goobi, for in-place mood updates
+
+function replyPaceEvents(): ReplyPaceEvent[] {
+  const laneByAt = new Map(replyLog.sent.filter((record) => record.lane).map((record) => [record.at, record.lane]));
+  return replyLog.times.map((at) => ({ at, lane: laneByAt.get(at) }));
+}
+
+/** One shared adaptive status for scanning, Targets, the dock chip, Goobi, and nudges. */
+function currentReplyPace(now = Date.now()): ReplyPaceStatus {
+  return replyPaceStatus(replyPaceEvents(), now, paceResetAt || undefined);
+}
+
+function resetReplyPace(): void {
+  paceResetAt = Date.now();
+  safeSet({ [CONFIG.X_PACE_RESET_KEY]: paceResetAt });
+  manualScanUntil = paceResetAt + 2 * 60_000;
+  toast("Goobi's local pace meter reset. Reply history, duplicate checks, daily progress, and X's own limits were not reset.");
+  renderDock();
+  requestScan();
+}
+
+/** Consecutive days (ending today, or yesterday if today's still empty) with >=1 reply. */
+function replyStreak(): number {
+  let s = 0;
+  for (let i = (replyLog.daily[dayKey(Date.now())] ? 0 : 1); ; i++) {
+    if ((replyLog.daily[dayKey(Date.now() - i * DAY_MS)] || 0) > 0) s++;
+    else break;
+  }
+  return s;
+}
+
+/** Mark Goobi as actively used now (persisted) so the neglect/welcome-back beat resets. */
+function touchGoobi(): void {
+  goobiLastSeen = Date.now();
+  safeSet({ [CONFIG.X_GOOBI_SEEN_KEY]: goobiLastSeen });
+}
+
+/** Fire a transient Goobi reaction (happy/cheer) with its own status copy, then settle. */
+function goobiReact(mood: GoobiMood, line: string, sub: string, ms: number): void {
+  goobiReactUntil = Date.now() + ms; goobiReactMood = mood; goobiReactCopy = [line, sub];
+  renderDock();
+  setTimeout(() => { if (Date.now() >= goobiReactUntil) renderDock(); }, ms + 100);
+}
+
+/** The reply reaction: a big happy cheer (^‿^ tada) that melts into heart-eyed love. */
+function goobiReactLove(line: string, sub: string, ms: number): void {
+  goobiReactUntil = Date.now() + ms; goobiReactMood = "cheer"; goobiReactCopy = [line, sub];
+  renderDock();
+  setTimeout(() => { if (Date.now() < goobiReactUntil) { goobiReactMood = "love"; refreshGoobi(); } }, 1100); // cheer → love
+  setTimeout(() => { if (Date.now() >= goobiReactUntil) renderDock(); }, ms + 100);
+}
+
+/** Goobi's mood from real dock signals: he naps when nothing's going on, looks
+ *  around while searching, beams when you reply, and goes woozy when you're hot. */
+function goobiMood(): GoobiMood {
+  const now = Date.now();
+  if (now < goobiReactUntil) return goobiReactMood;               // just reacted (happy/cheer)
+  if (goobiDrafting) return "thinking";                           // drafting a reply
+  if (findingSpots) return "searching";                           // hunting for new posts (API search)
+  if (inFlight.size > 0) return "thinking";                       // analyzing posts (Claude scoring)
+  if (now < goobiSearchUntil) return "searching";                 // just hit rescan
+  if (currentReplyPace(now).level === "easeoff") return "worn";  // adaptive ease-off — honest mirror
+  return opps.size > 0 ? "idle" : "sleeping";                     // posts waiting vs all quiet
+}
+
+/** Update the live dock Goobi's mood in place (no full re-render) — for working
+ *  states that flip rapidly: searching, analyzing, drafting. */
+function refreshGoobi(): void { goobiDockHandle?.setMood(goobiMood()); }
+
+/** Goobi's mood + status copy — shared by the dock header face, the minimized
+ *  launcher, and tooltips. */
+function goobiStatus(): { mood: GoobiMood; line: string; sub: string } {
+  const n = opps.size;
+  const mood = goobiMood();
+  const reacting = Date.now() < goobiReactUntil;
+  const COPY: Record<GoobiMood, [string, string]> = {
+    searching: ["Sniffing out posts…", "one sec"],
+    thinking:  ["Reading the posts…", "thinking it over"],
+    happy:     ["Nice reply!", "that's the good stuff"],
+    cheer:     ["Nice!", "love that"],
+    trick:     ["Ta-da! 🎪", "he did a trick"],
+    love:      ["Love it!", "that's the good stuff"],
+    worn:      ["Let's ease off", "you're going fast — give it a minute"],
+    idle:      [`${n} ${n === 1 ? "post" : "posts"} to reply to`, "tap me to hunt for more"],
+    sleeping:  ["All quiet", "tap me to go hunting"],
+  };
+  const [line, sub] = reacting ? goobiReactCopy : COPY[mood];
+  return { mood, line, sub };
+}
+
+function topOpps(): Opp[] {
+  const f = dockFilter.toLowerCase();
+  const list = [...opps.values()].filter((o) => o.manual || assessXContribution(o).eligible).filter((o) => !f || o.author.toLowerCase().includes(f) || o.text.toLowerCase().includes(f) || (o.name || "").toLowerCase().includes(f));
+  const now = Date.now();
+  // Score each card once, not on every sort comparison. Reach stays an explicit
+  // sort: a cold reach opportunity can no longer jump the Best queue after ranking.
+  const scores = new Map(list.map((o) => {
+    if (dockSort === "recent") return [o.id, o.postedAt ?? 0];
+    if (dockSort === "easy") return [o.id, easyScore(o)];
+    if (dockSort === "reach") {
+      const opening = currentFreshOpeningScore(o, now);
+      return [o.id, opening > 0 ? 1 + opening : recommendationFor(o, now).discovery];
+    }
+    return [o.id, rankScore(o, now)];
+  }));
+  list.sort((a, b) => scores.get(b.id)! - scores.get(a.id)!);
+  if (dockSort === "best") {
+    const people = new Set<string>();
+    const first = list.filter((o) => {
+      const who = o.author.replace(/^@+/, "").toLowerCase();
+      if (!who || people.size === 5 || people.has(who) || scores.get(o.id)! < 0.5) return false;
+      people.add(who);
+      return true;
+    });
+    return [...first, ...list.filter((o) => !first.includes(o))].slice(0, 25);
+  }
+  return list.slice(0, 25);
+}
+
+/** Category chip colors, keyed to the reply angle. */
+function catColor(id?: string): { bg: string; fg: string } {
+  switch (id) {
+    case "connect": case "support": return { bg: "rgba(79,174,106,.16)", fg: "#6fcf7f" };
+    case "value": return { bg: "rgba(127,119,221,.20)", fg: "#a99cf0" };
+    case "ask": return { bg: "rgba(214,154,92,.18)", fg: "#e0a45c" };
+    case "joke": return { bg: "rgba(237,147,177,.18)", fg: "#ed93b1" };
+    default: return { bg: "rgba(214,154,92,.16)", fg: "#d69a5c" }; // promote / reply
+  }
+}
+/** A colored initial circle when no avatar image is available. */
+function avInitial(o: Opp): HTMLElement {
+  const s = document.createElement("span"); s.className = "av init";
+  const n = o.name || o.author || "·";
+  s.textContent = (n.trim()[0] || "·").toUpperCase();
+  let h = 0; for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+  s.style.background = `hsl(${h % 360} 50% 42%)`;
+  return s;
+}
+/** Small colored-initial circle for the launcher's overlapping avatar stack. */
+function lavInitial(o: Opp): HTMLElement {
+  const s = document.createElement("span"); s.className = "lav lavinit";
+  const nm = o.name || o.author || "·";
+  s.textContent = (nm.trim()[0] || "·").toUpperCase();
+  let h = 0; for (let i = 0; i < nm.length; i++) h = (h * 31 + nm.charCodeAt(i)) >>> 0;
+  s.style.background = `hsl(${h % 360} 50% 42%)`;
+  return s;
+}
+/** The overlapping avatar stack on the launcher pill — top reply-spot authors, faces
+ *  first, so the minimized dock reads like "these people are worth replying to". */
+function launcherAvatars(): HTMLElement | null {
+  const ranked = topOpps();
+  if (!ranked.length) return null;
+  const shown = ranked.slice(0, 4);
+  const avs = document.createElement("span"); avs.className = "lavs";
+  shown.forEach((o, i) => {
+    let node: HTMLElement;
+    if (o.avatar) {
+      const im = document.createElement("img"); im.className = "lav"; im.src = o.avatar; im.alt = ""; im.referrerPolicy = "no-referrer";
+      im.title = o.name || `@${o.author}`;
+      im.onerror = () => { const fb = lavInitial(o); fb.style.zIndex = im.style.zIndex; im.replaceWith(fb); };
+      node = im;
+    } else { node = lavInitial(o); node.title = o.name || `@${o.author}`; }
+    node.style.zIndex = String(10 - i); // earlier (better) faces sit on top
+    avs.append(node);
+  });
+  const extra = ranked.length - shown.length;
+  if (extra > 0) { const more = document.createElement("span"); more.className = "lav lmore"; more.textContent = `+${extra}`; avs.append(more); }
+  return avs;
+}
+
+function renderList(list: HTMLElement) {
+  list.replaceChildren();
+  const items = topOpps();
+  if (!items.length) {
+    const e = document.createElement("div");
+    e.className = "empty";
+    e.setAttribute("role", "status");
+    if (dockFilter) {
+      e.textContent = "No posts match your search.";
+      const reset = document.createElement("button"); reset.className = "gx-btn secondary";
+      reset.textContent = "Clear search"; reset.onclick = () => { dockFilter = ""; renderDock(); };
+      e.append(reset);
+    } else {
+      e.textContent = flushBusy || queue.length ? "Checking posts on this page…"
+        : currentReplyPace().level === "easeoff" ? "Taking a break from automatic scans. You can still review your Daily Five."
+        : scanErrorNotified && scoreFailures.size ? "Goobi couldn’t check these posts. Check your analysis settings and choose Rescan."
+        : seen.size ? "No more matches on this page. Try your Daily Five or a different conversation."
+        : "Open your X feed to find conversations that fit your focus.";
+    }
+    list.appendChild(e);
+    return;
+  }
+  const hero = dockSort === "reach" ? bestFreshOpening(items) : undefined;
+  for (const o of items) {
+    maybeFetchReach(o.author); // enrich with the author's real follower count (best-effort)
+    const rec = recommendationFor(o);
+    const contribution = assessXContribution(o);
+    const liveFresh = currentFreshReach(o);
+    const open = expandedReplyCards.has(o.id);
+    const isFreshHero = hero?.opp.id === o.id;
+    const card = document.createElement("div"); card.className = "it reply-card" + (open ? " open" : "") + (isFreshHero ? " fresh-hero" : "") + (o.isReplyToOwnPost ? " inbound-own-post" : "");
+    const toggle = () => { const wasOpen = expandedReplyCards.has(o.id); expandedReplyCards.clear(); if (!wasOpen) expandedReplyCards.add(o.id); renderDock(); };
+    const draftNow = () => void draftFor({ author: o.author, text: o.text, context: o.context, oppId: o.id, angle: initialAngle(o.category), style: preferredReplyStyle(), avatar: o.avatar, products: o.products, name: o.name, isReplyToOwnPost: o.isReplyToOwnPost });
+    const priority = opportunityPresentation(!contribution.eligible ? "manual" : replyPriorityTone(rec.strength));
+    const age = fmtAge(o.postedAt);
+    const strength = priority.label;
+
+    if (o.isReplyToOwnPost) {
+      const inboundHead = document.createElement("div"); inboundHead.className = "reply-inbound-banner";
+      inboundHead.setAttribute("role", "note"); inboundHead.setAttribute("aria-label", `@${o.author} replied to one of your posts`);
+      const inboundTitle = document.createElement("span"); inboundTitle.className = "reply-inbound-kicker"; inboundTitle.textContent = "↩ They replied to your post";
+      const inboundExplain = document.createElement("span"); inboundExplain.className = "reply-inbound-explain"; inboundExplain.textContent = "Reply back in your thread";
+      inboundHead.append(inboundTitle, inboundExplain); card.append(inboundHead);
+    }
+    if (isFreshHero && liveFresh) {
+      const heroHead = document.createElement("div"); heroHead.className = "fresh-hero-head";
+      const heroCopy = document.createElement("div");
+      const heroTitle = document.createElement("div"); heroTitle.className = "fresh-hero-title";
+      heroTitle.textContent = liveFresh.kind === "breakout" ? "🚀 Best measured breakout opening now"
+        : liveFresh.kind === "major-early" ? "⚡ Best major-account opening now"
+          : "⚡ Best observed reach opening now";
+      const heroSub = document.createElement("div"); heroSub.className = "fresh-hero-sub";
+      heroSub.textContent = `${freshReachKindLabel(liveFresh.kind)} · ${freshReachMetricFacts(o, liveFresh).join(" · ")} · ${Math.round(o.score * 100)} content fit`;
+      const band = document.createElement("span"); band.className = "fresh-hero-band"; band.textContent = `${freshReachOpeningBand(hero.score)} opening`;
+      band.title = "Comparative Goobi opportunity index from content fit, timing, thread room, audience fit, author spread, and bounded measured momentum. Not an impression forecast.";
+      heroCopy.append(heroTitle, heroSub); heroHead.append(heroCopy, band); card.append(heroHead);
+    }
+    const summary = document.createElement("div"); summary.className = "reply-summary";
+    const summaryToggle = document.createElement("div"); summaryToggle.className = "reply-toggle"; summaryToggle.dataset.focusKey = `reply-details-${o.id}`; summaryToggle.setAttribute("role", "button"); summaryToggle.tabIndex = 0; summaryToggle.setAttribute("aria-expanded", String(open)); summaryToggle.title = open ? "Collapse reply details" : "Show why Goobi recommends this reply";
+    summaryToggle.onclick = toggle;
+    summaryToggle.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } };
+    const opensPostPage = replyReviewNeedsPage(o.id, o);
+    let avatar: HTMLElement;
+    if (o.avatar) {
+      const av = document.createElement("img"); av.className = "av"; av.src = o.avatar; av.alt = ""; av.loading = "lazy"; av.referrerPolicy = "no-referrer"; av.onerror = () => av.replaceWith(avInitial(o)); avatar = av;
+    } else avatar = avInitial(o);
+    const avatarState = document.createElement("span"); avatarState.className = "reply-avatar-state" + (opensPostPage ? " offpage" : ""); avatarState.append(avatar);
+    if (opensPostPage) {
+      avatarState.setAttribute("role", "img");
+      avatarState.setAttribute("aria-label", `Starting this challenge opens @${o.author}'s exact post in this tab`);
+      avatarState.title = "Start typing opens this exact post in this tab because it is not currently in your feed.";
+    } else avatarState.setAttribute("aria-hidden", "true");
+    summaryToggle.append(avatarState);
+    const copy = document.createElement("div"); copy.className = "reply-copy";
+    const identity = document.createElement("div"); identity.className = "reply-id";
+    const nm = document.createElement("div"); nm.className = "nm";
+    const ns = document.createElement("span"); ns.className = "nmt"; ns.textContent = o.name || `@${o.author}`; ns.title = `@${o.author}`; nm.append(ns);
+    if (o.verified) { const vb = document.createElement("span"); vb.className = "vf"; vb.textContent = "✓"; vb.title = "Verified account"; nm.append(vb); }
+    const fc = knownFollowers(o); if (fc) { const fcs = document.createElement("span"); fcs.className = "fc"; fcs.textContent = `${fmtCount(fc)} followers`; nm.append(fcs); }
+    identity.append(nm); copy.append(identity);
+    const compactMeta = document.createElement("div"); compactMeta.className = "reply-compact-meta";
+    const lane = document.createElement("span"); lane.className = "reply-lane"; lane.style.color = "#c3b8a7"; lane.textContent = replyConversationLabel(rec.lane);
+    const strengthEl = document.createElement("span"); strengthEl.className = "reply-strength"; strengthEl.style.color = priority.fg; strengthEl.style.background = priority.bg; strengthEl.style.border = `1px solid ${priority.border}`; strengthEl.textContent = strength; strengthEl.title = priority.description;
+    compactMeta.append(strengthEl, lane);
+    if (contribution.eligible && !o.isReplyToOwnPost) {
+      const history = supporterSignals(Date.now())[o.author.replace(/^@+/, "").toLowerCase()];
+      if (history?.replyDays && history.replyDays >= 2) {
+        const reason = document.createElement("span"); reason.className = "ins-badge";
+        const evidence = (history.originalPosts ?? 0) >= 2 && (history.originalDays ?? 0) >= 2
+          ? `Commented on ${history.originalPosts} of your originals` : `Replied on ${history.replyDays} days`;
+        reason.textContent = evidence + (rec.reducedOriginalLift ? " · reduced boost" : history.paused ? " · boost paused" : "");
+        reason.title = "Distinct days with direct replies observed in the last 60 days";
+        compactMeta.append(reason);
+      }
+    }
+    if (rec.authorRepeat) { const repeat = document.createElement("span"); repeat.className = "reply-repeat"; repeat.textContent = `↻ replied ${rec.authorRepeat.label}`; repeat.title = rec.cautions[0] || "Recent reply to this author lowers all recommendation scores."; compactMeta.append(repeat); }
+    if (age) { const ageEl = document.createElement("span"); ageEl.className = "reply-age"; ageEl.textContent = `· ${age}`; compactMeta.append(ageEl); }
+    if (o.source === "fresh-reach") {
+      const hunted = document.createElement("span"); hunted.className = "reply-age"; hunted.style.color = liveFresh ? "#e0a45c" : "#8c7d68"; hunted.textContent = liveFresh ? "· ⚡ fresh reach" : "· ⚡ hunt · cooled"; hunted.title = liveFresh
+        ? `${freshReachKindLabel(liveFresh.kind)}. Observed now: ${freshReachMetricFacts(o, liveFresh).join(" · ")}. Goobi thresholds are tunable heuristics, not X guarantees.`
+        : "Found by Fresh reach, but it is no longer inside Goobi's strict live window. The card stays available without an urgency claim.";
+      compactMeta.append(hunted);
+    }
+    const rising = opportunityMomentum(o.id);
+    const isRising = !!rising && rising.score >= 0.25 && o.postedAt != null && Date.now() - o.postedAt <= 2 * HOUR_MS && slotOdds(o.replies) > 0.45;
+    if (isRising) { const up = document.createElement("span"); up.style.color = "#6fcf7f"; up.textContent = "↗ picking up"; compactMeta.append(up); }
+    const excerpt = document.createElement("div"); excerpt.className = "reply-compact-text"; excerpt.textContent = o.text;
+    copy.append(compactMeta, excerpt); summaryToggle.append(copy);
+
+    const quick = document.createElement("div"); quick.className = "reply-summary-actions";
+    const draft = document.createElement("button"); draft.className = "reply-draft-quick"; draft.dataset.focusKey = `reply-draft-${o.id}`; draft.textContent = o.isReplyToOwnPost ? "Reply back" : "Draft"; draft.title = o.isReplyToOwnPost ? `Draft a reply to @${o.author}'s comment on your post` : `Draft a reply in your voice for @${o.author}`; draft.onclick = draftNow;
+    const disclose = document.createElement("button"); disclose.className = "reply-disclose"; disclose.dataset.focusKey = `reply-disclose-${o.id}`; disclose.textContent = open ? "▴" : "▾"; disclose.setAttribute("aria-label", open ? "Collapse reply details" : "Expand reply details"); disclose.setAttribute("aria-expanded", String(open)); disclose.onclick = toggle;
+    quick.append(draft, disclose); summary.append(summaryToggle, quick); card.append(summary);
+
+    if (open) {
+      const detail = document.createElement("div"); detail.className = "reply-detail";
+      const meta = document.createElement("div"); meta.className = "meta"; meta.style.marginTop = "0";
+      if (o.isReplyToOwnPost) { const own = document.createElement("span"); own.className = "chip"; own.style.background = "rgba(111,207,127,.14)"; own.style.color = "#8bd397"; own.textContent = "↩ They replied to your post"; own.title = "X shows this post as replying directly to your account. Goobi prioritizes it as warm inbound conversation."; meta.append(own); }
+      if (o.source === "fresh-reach") {
+        const s = document.createElement("span"); s.className = "srch"; s.textContent = liveFresh ? `${liveFresh.kind === "breakout" ? "🚀" : "⚡"} ${freshReachKindLabel(liveFresh.kind)}` : "⚡ Fresh reach · cooled"; s.title = liveFresh
+          ? "Observed eligibility under Goobi's current heuristics: relevant content, a larger account, live public distribution/timing evidence, and bounded reply competition. It is not a reach prediction."
+          : "This came from the Fresh reach hunt but no longer passes its live timing/competition screen."; meta.append(s);
+      } else if (o.source === "search") { const s = document.createElement("span"); s.className = "srch"; s.textContent = "🔎 Found by niche search"; s.title = "This post is not currently rendered on your X page."; meta.append(s); }
+      if (o.category) { const cc = catColor(o.category); const ct = document.createElement("span"); ct.className = "chip"; ct.style.background = cc.bg; ct.style.color = cc.fg; ct.textContent = `${catLabel(o.category)} angle`; meta.append(ct); }
+      const btier = builderTierFor(o);
+      if (btier) { const bc = document.createElement("span"); bc.className = "chip"; bc.style.background = "rgba(93,202,165,.16)"; bc.style.color = "#5dcaa5"; bc.textContent = btier === 2 ? "Peer in your space" : "Peer builder"; bc.title = "A relevant builder peer—useful for community-building when the post itself is a genuine fit."; meta.append(bc); }
+      const connection = connectionEvidence(relationshipMemory, inboundOwner, o.author, Date.now());
+      if (connection?.established) { const rc = document.createElement("span"); rc.className = "chip"; rc.style.background = "rgba(111,207,127,.12)"; rc.style.color = "#8bd397"; rc.textContent = "↔ Ongoing connection"; rc.title = `You directly answered ${connection.completed} of @${o.author}'s replies across ${connection.activeWeeks} weeks on this device.`; meta.append(rc); }
+      if (isRising && rising) { const rc = document.createElement("span"); rc.className = "chip"; rc.style.background = "rgba(111,207,127,.14)"; rc.style.color = "#6fcf7f"; rc.textContent = "↗ Picking up"; const pace = rising.viewsPerHour != null ? `~${fmtCount(Math.round(rising.viewsPerHour))} views/hr` : `~${fmtCount(Math.round(rising.engagementsPerHour ?? 0))} engagements/hr`; rc.title = `Measured from two public snapshots: ${pace}. This only gives a mild Best-sort lift.`; meta.append(rc); }
+      if (o.category === "promote") for (const p of o.products || []) { const ic = faviconImg(p.url) || letterAvatar(p.name); ic.title = p.name; meta.append(ic); }
+      if (meta.childNodes.length) detail.append(meta);
+
+      const post = document.createElement("div"); post.className = "reply-post"; post.textContent = o.text; if (meta.childNodes.length) post.style.marginTop = "8px"; detail.append(post);
+      if (contribution.ready && o.replyBrief) {
+        const move = document.createElement("div"); move.className = "reply-why-card";
+        const moveLabel = document.createElement("div"); moveLabel.className = "reply-section-label"; moveLabel.textContent = "Best contribution";
+        const moveText = document.createElement("div"); moveText.className = "reply-why-line"; moveText.textContent = o.replyBrief;
+        move.append(moveLabel, moveText);
+        if (o.anchor) { const anchor = document.createElement("div"); anchor.className = "reply-evidence"; anchor.textContent = `Engage this exact detail: ${o.anchor}`; move.append(anchor); }
+        detail.append(move);
+      }
+      if (!contribution.eligible) { const warning = document.createElement("div"); warning.className = "reply-repeat-warning"; warning.textContent = `Added by you: ${contribution.reason}. Goobi is not recommending this reply.`; detail.append(warning); }
+      if (rec.authorRepeat) { const warning = document.createElement("div"); warning.className = "reply-repeat-warning"; warning.textContent = o.isReplyToOwnPost
+        ? `Already replied to @${o.author} ${rec.authorRepeat.label}. This is a direct comment on your post, so Goobi kept it important as an ongoing conversation. Reply only if you have something useful to add.`
+        : `Already replied to @${o.author} ${rec.authorRepeat.label}. Goobi lowered all three scores to encourage account spread; continue only for a real ongoing conversation.`; detail.append(warning); }
+      const why = document.createElement("div"); why.className = "reply-why-card";
+      const whyLabel = document.createElement("div"); whyLabel.className = "reply-section-label"; whyLabel.textContent = contribution.eligible ? "Why this is worth your time" : "Your selected post"; why.append(whyLabel);
+      const reasons = [...new Set([...rec.reasons, ...(contribution.eligible ? [o.reason] : [])].filter(Boolean))].slice(0, 3);
+      for (const reason of reasons) { const line = document.createElement("div"); line.className = "reply-why-line"; const dot = document.createElement("span"); dot.className = "reply-why-dot"; dot.textContent = "◆"; const text = document.createElement("span"); text.textContent = reason; line.append(dot, text); why.append(line); }
+      detail.append(why);
+      if (o.source === "fresh-reach") {
+        const coach = document.createElement("div"); coach.className = "reply-evidence";
+        coach.textContent = !liveFresh
+          ? "The original Fresh window has cooled. Reply only if the post still deserves a specific contribution; Goobi is no longer claiming a timing or competition advantage."
+          : premiumTier === "premium+" || premiumTier === "premium"
+            ? `Your ${premiumTier === "premium+" ? "Premium+" : "Premium"} reply may receive X's documented conversation-ranking preference. That is not a For You or impressions guarantee: write for surrounding readers, add one concrete point, and skip if you have nothing specific.`
+            : "The observed opportunity is timing plus audience fit, not a loophole. Write for surrounding readers, add one concrete point, and skip if you have nothing specific.";
+        detail.append(coach);
+        if (liveFresh) {
+          const observed = document.createElement("div"); observed.className = "reply-evidence";
+          observed.textContent = `${freshReachKindLabel(liveFresh.kind)} · ${freshReachMetricFacts(o, liveFresh).join(" · ")} · distribution evidence ${Math.round(liveFresh.signals.distributionScore * 100)}/100. Rechecked when this card renders; pace is an average since posting, not a forecast.`;
+          detail.append(observed);
+        }
+      }
+
+      const signals = document.createElement("div"); signals.className = "reply-signal-grid"; signals.title = "Decision signals, not predicted X probabilities.";
+      const signalWhy: Record<string, string> = {
+        Reach: "\u2726 Algo prior: fit \u00d7 freshness \u00d7 thread room \u00d7 audience size, over live public data. Directional, not a reach prediction.",
+        Relationship: "Your logged history with this account when it exists (\u2713 measured: replies, engage-backs, completed connections); otherwise a peer-tier prior (\u2726).",
+        Community: "\u2726 Algo prior: relevant-peer signals (niche/bio match, plausible reciprocity).",
+      };
+      ([['Reach', rec.discovery, ACCENT], ['Relationship', rec.relationship, '#6fcf7f'], ['Community', rec.community, '#5dcaa5']] as Array<[string, number, string]>).forEach(([label, value, color]) => {
+        const signal = document.createElement("div"); signal.className = "reply-signal";
+        signal.title = signalWhy[label] ?? "";
+        const signalTop = document.createElement("div"); signalTop.className = "reply-signal-top"; const l = document.createElement("span"); l.textContent = label; const n = document.createElement("b"); n.textContent = String(Math.round(value * 100)); signalTop.append(l, n);
+        const track = document.createElement("div"); track.className = "reply-signal-track"; const fill = document.createElement("span"); fill.className = "reply-signal-fill"; fill.style.width = `${Math.round(value * 100)}%`; fill.style.background = color; track.append(fill); signal.append(signalTop, track); signals.append(signal);
+      });
+      detail.append(signals);
+      const evidence = document.createElement("div"); evidence.className = "reply-evidence"; evidence.textContent = `${rec.confidence}${rec.cautions[0] ? ` · ${rec.cautions[0]}` : ""} · Signals guide prioritization; they do not predict reach.`; detail.append(evidence);
+
+      const actions = document.createElement("div"); actions.className = "reply-detail-actions";
+      const action = (label: string, run: () => void, remove = false) => { const b = document.createElement("button"); b.className = "reply-action" + (remove ? " remove" : ""); b.textContent = label; b.onclick = run; return b; };
+      const openX = document.createElement("a");
+      openX.className = "reply-action";
+      openX.textContent = "Post ↗";
+      openX.setAttribute("aria-label", `Open @${o.author}’s post on X in a new tab`);
+      openX.href = `https://x.com/${encodeURIComponent(o.author)}/status/${encodeURIComponent(o.id)}`;
+      openX.target = "_blank";
+      openX.rel = "noopener noreferrer";
+      const profile = document.createElement("a");
+      profile.className = "reply-action";
+      profile.textContent = "Profile ↗";
+      profile.href = `https://x.com/${encodeURIComponent(o.author)}`;
+      profile.target = "_blank";
+      profile.rel = "noopener noreferrer";
+      profile.setAttribute("aria-label", `Open @${o.author}’s profile on X in a new tab`);
+      const replied = action("Mark replied", () => { if (!canMarkReply()) return; expandedReplyCards.delete(o.id); opps.delete(o.id); recordSentReply("", o, undefined, Date.now(), "manual"); toast("Marked as replied — counted as manually verified."); }); replied.title = "Manual record only: counts this toward today's replies and removes it from the queue.";
+      const skip = action("Skip", () => { expandedReplyCards.delete(o.id); opps.delete(o.id); renderDock(); }, true); skip.title = "Remove from the queue without counting a reply.";
+      actions.append(openX, profile, replied, skip); detail.append(actions); card.append(detail);
+    }
+    list.appendChild(card);
+  }
+}
+
+/* ---------- Goobi's in-dock playground ---------- */
+
+let dockPlayOpen = false;                          // the playground is expanded inside the dock
+let goobiPlayHandle: GoobiHandle | null = null;    // the big, interactive Goobi in the playground
+let goobiFed = 0, goobiPets = 0;                   // this session's care → earns a hunt
+const fedEver = new Set<string>();                 // ids of replies Goobi has eaten (persisted) — fed treats don't come back
+let fedTotal = 0;                                  // lifetime treats eaten (persisted), shown in the playground
+const PLAY_HAPPY = 6;                              // a good few feeds to fully pump him up (pets barely move it)
+function playHappiness(): number { return goobiFed + goobiPets * 0.1; } // feeding is what makes him happy; pets barely count
+function goobiCelebrate(): void { goobiPlayHandle?.setMood("cheer"); goobiPlayHandle?.trick(); } // resting-happy + a random show-off move
+function playReady(): boolean { return playHappiness() >= PLAY_HAPPY; }
+function todaySent(): SentRecord[] { const dk = dayKey(Date.now()); return replyLog.sent.filter((r) => dayKey(r.at) === dk); }
+function treatId(rec: SentRecord): string { return rec.id ?? String(rec.at); }
+function persistFed(): void { safeSet({ [CONFIG.X_GOOBI_FED_KEY]: { ids: Array.from(fedEver).slice(-2000), total: fedTotal } }); }
+const flyingTreats = new Set<HTMLElement>();        // in-flight treat clones, so we can clean them on close/teardown
+function clearFlyingTreats(): void { flyingTreats.forEach((el) => { try { el.getAnimations?.().forEach((a) => a.cancel()); } catch { /* ignore */ } el.remove(); }); flyingTreats.clear(); }
+/** Synchronous playground reset — every dock-dismissal path (✕, pause, relaunch, teardown) runs this
+ *  so we never reopen into a stale playground or leak the big Goobi / in-flight treats. */
+function resetPlay(): void { dockPlayOpen = false; goobiPlayHandle?.destroy(); goobiPlayHandle = null; clearFlyingTreats(); }
+
+/** Sync the meter + hunt button to the live happiness (called after every feed/pet). */
+function syncPlay(): void {
+  if (!dockRoot) return;
+  const pct = Math.min(100, Math.round((playHappiness() / PLAY_HAPPY) * 100));
+  const ready = playReady();
+  const fill = dockRoot.querySelector<HTMLElement>("#dpg-fill"); if (fill) fill.style.width = pct + "%";
+  const en = dockRoot.querySelector("#dpg-energy"); if (en) en.textContent = ready ? "ready!" : pct + "%";
+  const hunt = dockRoot.querySelector<HTMLButtonElement>("#dpg-hunt");
+  if (hunt) {
+    hunt.classList.toggle("ready", ready);
+    hunt.disabled = !ready;
+    hunt.textContent = ready ? "↻ Let's go hunt!" : "Cheer Goobi up first…";
+    hunt.title = ready ? "Goobi's pumped — rescan the page for fresh reply spots" : "Feed or pet Goobi until he's happy, then he'll go find posts for you.";
+  }
+}
+
+function petGoobi(): void {
+  goobiPets++;
+  if (playReady()) goobiCelebrate(); // pumped → a fresh random move every pet
+  else { goobiPlayHandle?.setMood("cheer"); setTimeout(() => goobiPlayHandle?.setMood("idle"), 1200); }
+  const msg = dockRoot?.querySelector("#dpg-msg");
+  if (msg) { const happy = ["🎪 ta-da!", "🕺 he's dancing!", "✨ show-off!", "wheee!"]; const lines = ["hehe ♥", "boop!", "that tickles", "♥♥♥", "more!"]; msg.textContent = playReady() ? `${happy[Math.floor(Math.random() * happy.length)]} send him hunting ↻` : lines[Math.floor(Math.random() * lines.length)]; }
+  syncPlay();
+}
+
+function feedTreat(b: HTMLButtonElement, rec: SentRecord, id: string, snip: string): void {
+  if (fedEver.has(id)) return;
+  fedEver.add(id); fedTotal++; persistFed(); // Goobi remembers what he's eaten — it won't come back
+  const stage = dockRoot?.querySelector<HTMLElement>(".dpg-stage");
+  const r = b.getBoundingClientRect();
+  b.remove(); // pull it from the row now; the chomp + meter land when it arrives
+  const arrive = () => {
+    goobiFed++;
+    goobiPlayHandle?.setMood("love"); // chomp
+    setTimeout(() => { if (playReady()) goobiCelebrate(); else goobiPlayHandle?.setMood("idle"); }, 1400); // pumped → a random show-off move
+    const msg = dockRoot?.querySelector("#dpg-msg");
+    if (msg) msg.textContent = playReady() ? "🎪 Goobi's pumped — send him hunting! ↻" : `nom! "${snip.length > 32 ? snip.slice(0, 32) + "…" : snip}"`;
+    const stat = dockRoot?.querySelector("#dpg-stat"); if (stat) stat.textContent = `🍪 ${fedTotal} ${fedTotal === 1 ? "treat" : "treats"} eaten`;
+    syncPlay();
+  };
+  if (stage && typeof b.animate === "function" && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    const sr = stage.getBoundingClientRect();
+    const fly = document.createElement("div");
+    fly.style.cssText = `position:fixed;left:${r.left}px;top:${r.top}px;width:${r.width}px;height:${r.height}px;border-radius:50%;overflow:hidden;background:radial-gradient(circle at 35% 30%,#f0b07e,#c25e3f);box-shadow:0 1px 3px rgba(0,0,0,.35);z-index:2147483647;pointer-events:none`;
+    if (rec.avatar) { const fav = document.createElement("img"); fav.src = rec.avatar; fav.alt = ""; fav.referrerPolicy = "no-referrer"; fav.style.cssText = "width:100%;height:100%;object-fit:cover"; fav.onerror = () => fav.remove(); fly.append(fav); }
+    document.documentElement.appendChild(fly); flyingTreats.add(fly);
+    const dx = sr.left + sr.width / 2 - (r.left + r.width / 2);
+    const dy = sr.top + sr.height * 0.6 - (r.top + r.height / 2);
+    fly.animate([
+      { transform: "translate(0,0) scale(1)", opacity: 1 },
+      { transform: `translate(${dx * 0.5}px,${dy * 0.5 - 30}px) scale(.85)`, opacity: 1, offset: 0.55 },
+      { transform: `translate(${dx}px,${dy}px) scale(.2)`, opacity: 0 },
+    ], { duration: 440, easing: "cubic-bezier(.5,0,.6,1)" }).onfinish = () => { flyingTreats.delete(fly); fly.remove(); arrive(); };
+  } else { arrive(); }
+}
+
+/** Build the playground panel (rendered at natural size; togglePlay handles the spring). */
+function buildPlay(): HTMLElement {
+  const wrap = document.createElement("div"); wrap.className = "dplay";
+  const pg = document.createElement("div"); pg.className = "dpg";
+
+  const stage = document.createElement("button"); stage.className = "dpg-stage"; stage.type = "button"; stage.title = "Tap to pet Goobi"; stage.setAttribute("aria-label", "Pet Goobi");
+  stage.append(Object.assign(document.createElement("div"), { className: "dpg-shadow" }));
+  stage.onclick = () => petGoobi();
+  pg.append(stage);
+
+  const unfed = todaySent().filter((rec) => !fedEver.has(treatId(rec))); // fed treats stay eaten (persisted)
+  const msg = document.createElement("div"); msg.className = "dpg-msg"; msg.id = "dpg-msg";
+  msg.textContent = unfed.length ? "Feed Goobi today's replies — or tap him to pet." : "All caught up — tap Goobi to pet him, then send him hunting.";
+  pg.append(msg);
+
+  const meter = document.createElement("div"); meter.className = "dpg-meter";
+  meter.append(Object.assign(document.createElement("div"), { className: "dpg-fill", id: "dpg-fill" }));
+  pg.append(meter);
+  const lbl = document.createElement("div"); lbl.className = "dpg-lbl";
+  lbl.append(Object.assign(document.createElement("span"), { textContent: "Goobi's energy" }), Object.assign(document.createElement("span"), { id: "dpg-energy" }));
+  pg.append(lbl);
+  const stat = document.createElement("div"); stat.className = "dpg-stat"; stat.id = "dpg-stat"; stat.textContent = `🍪 ${fedTotal} ${fedTotal === 1 ? "treat" : "treats"} eaten`;
+  pg.append(stat);
+
+  const treats = document.createElement("div"); treats.className = "dpg-treats"; treats.id = "dpg-treats";
+  unfed.forEach((rec) => {
+    const id = treatId(rec);
+    const snip = rec.snippet || "a reply you sent";
+    const b = document.createElement("button"); b.className = "dpg-treat"; b.title = (rec.author ? `@${rec.author} — ` : "") + snip;
+    if (rec.avatar) { const av = document.createElement("img"); av.className = "dpg-av"; av.src = rec.avatar; av.alt = ""; av.referrerPolicy = "no-referrer"; av.onerror = () => av.remove(); b.append(av); } // the face of whoever you replied to
+    b.onclick = () => feedTreat(b, rec, id, snip);
+    treats.append(b);
+  });
+  pg.append(treats);
+
+  const row = document.createElement("div"); row.className = "dpg-row";
+  const back = document.createElement("button"); back.className = "dpg-back"; back.textContent = "‹ Posts"; back.title = "Back to your reply spots"; back.onclick = () => closePlay();
+  const hunt = document.createElement("button"); hunt.className = "dpg-hunt"; hunt.id = "dpg-hunt"; hunt.onclick = () => { if (playReady()) closePlay(() => rescan()); };
+  row.append(back, hunt);
+  pg.append(row);
+
+  // Preview every move — tap a chip and the big Goobi above does it.
+  const mlbl = document.createElement("div"); mlbl.className = "dpg-movelbl"; mlbl.textContent = "Preview his moves";
+  const moves = document.createElement("div"); moves.className = "dpg-moves";
+  const MOVES: { label: string; mood?: GoobiMood; move?: string }[] = [
+    { label: "Idle", mood: "idle" }, { label: "Search", mood: "searching" }, { label: "Think", mood: "thinking" },
+    { label: "Happy", mood: "cheer" }, { label: "Love", mood: "love" }, { label: "Worn", mood: "worn" }, { label: "Sleep", mood: "sleeping" },
+    { label: "Trick", move: "g-trick" }, { label: "Dance", move: "g-dance" }, { label: "Spin", move: "g-spin" }, { label: "Backflip", move: "g-flip" },
+    { label: "Jump", move: "g-jump" }, { label: "Bounce", move: "g-bounce" }, { label: "Wiggle", move: "g-wiggle" }, { label: "Beat", move: "g-heartbeat" },
+    { label: "Float", move: "g-float" }, { label: "Slide", move: "g-slide" }, { label: "Wave", move: "g-wave" },
+  ];
+  for (const m of MOVES) {
+    const b = document.createElement("button"); b.className = "dpg-move"; b.textContent = m.label;
+    b.onclick = () => { if (m.mood) goobiPlayHandle?.setMood(m.mood); else if (m.move) goobiPlayHandle?.play(m.move); };
+    moves.append(b);
+  }
+  pg.append(mlbl, moves);
+
+  wrap.append(pg);
+  return wrap;
+}
+
+/** Framer-ish spring: panel height eases open, inner content overshoots in. */
+function springOpen(panel: HTMLElement): void {
+  if (typeof panel.animate !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const inner = panel.firstElementChild as HTMLElement | null;
+  const h = panel.scrollHeight;
+  panel.animate([{ height: "0px" }, { height: h + "px" }], { duration: 380, easing: "cubic-bezier(.16,1,.3,1)" })
+    .onfinish = () => { panel.style.height = ""; };
+  inner?.animate([
+    { opacity: 0, transform: "translateY(10px) scale(.98)" },
+    { opacity: 1, transform: "translateY(0) scale(1)" },
+  ], { duration: 460, easing: "cubic-bezier(.34,1.56,.64,1)" });
+}
+function springClose(panel: HTMLElement, done: () => void): void {
+  if (typeof panel.animate !== "function" || matchMedia("(prefers-reduced-motion: reduce)").matches) { done(); return; }
+  const h = panel.scrollHeight;
+  panel.animate([{ height: h + "px", opacity: 1 }, { height: "0px", opacity: 0 }], { duration: 260, easing: "cubic-bezier(.4,0,1,1)" }).onfinish = done;
+}
+
+function openPlay(): void {
+  if (dockPlayOpen || paused) return;
+  dockPlayOpen = true; goobiFed = 0; goobiPets = 0; // session energy resets; fedEver persists (he remembers what he ate)
+  renderDock();
+  const panel = dockRoot?.querySelector<HTMLElement>(".dplay");
+  if (panel) springOpen(panel);
+}
+function closePlay(then?: () => void): void {
+  const panel = dockRoot?.querySelector<HTMLElement>(".dplay");
+  const finish = () => { resetPlay(); renderDock(); then?.(); };
+  if (panel) springClose(panel, finish); else finish();
+}
+function togglePlay(): void { if (paused) return; dockPlayOpen ? closePlay() : openPlay(); }
+
+/* ---------- post ideas (remix what's overperforming in your niche) ---------- */
+
+const SHAPE_LABEL: Record<Shape, string> = { oneLiner: "one-liner", list: "list", numberLead: "number-led", contrarian: "contrarian", story: "story", question: "question", other: "mixed" };
+/** The user's MEASURED best shape (settled own posts, one metric, min-N) — null when silent. */
+function measuredShapeLine(): { line: string; n: number; metric: string } | null {
+  const sp = shapePerformance(ownStats ?? [], Date.now());
+  const top = sp?.shapes[0];
+  if (!sp || !top || top.rel < 1.3) return null; // only speak when a shape clearly leads
+  return { line: `their ${SHAPE_LABEL[top.shape]}-shaped posts earn ${top.rel.toFixed(1)}× their median ${sp.metric === "views" ? "views" : "engagement"} (n=${top.n}).`, n: top.n, metric: sp.metric };
+}
+
+/** Same honest shape read, but restricted to ideas Goobi matched exactly to real posts. This is the
+ * action-grade signal for future idea generation; it falls back silently until enough posts settle. */
+function measuredIdeaShapeLine(): { line: string; n: number; metric: string } | null {
+  const posts = ideaQueue.flatMap((idea) => {
+    const p = idea.publication;
+    if (!p || p.confidence !== "exact") return [];
+    return [{ text: idea.text, postedAt: p.postedAt ?? idea.postedAt, views: p.views, likes: p.likes, reposts: p.reposts }];
+  });
+  const sp = shapePerformance(posts, Date.now());
+  const top = sp?.shapes[0];
+  if (!sp || !top || top.rel < 1.3) return null;
+  return { line: `their ${SHAPE_LABEL[top.shape]}-shaped Goobi drafts earn ${top.rel.toFixed(1)}× their median ${sp.metric === "views" ? "views" : "engagement"} (n=${top.n}, exact X matches).`, n: top.n, metric: sp.metric };
+}
+
+/** The best PATTERNS to remix: recent original niche posts that punch above their
+ *  weight — follower-normalized engagement against a SIZE-TIERED expected rate (idea-quality.ts
+ *  `expectedRate`: ~4% sub-1k … ~0.65% megas, floored at 8) so a small account's genuine breakout
+ *  beats a mega-account's floor post AND an ordinary small-account post isn't mistaken for one.
+ *  ≤2 per author so it's not one voice. (Tiers START from a published-benchmark prior; `calibrateRates`
+ *  then tunes them to the user's niche from the posts each generation already fetched — free, no extra
+ *  API call, sparse tiers keep the default.) */
+type IdeaWinner = TwttrTweet & { shape: Shape };
+/** Pick the over-performing posts the model is allowed to remix — the quality ceiling. Drops
+ *  replies/RT-text/non-English/engagement-bait, keeps a recent window (21d → 60d fallback),
+ *  scores genuine breakout (follower-normalized), floors low engagement, de-dupes near-identical
+ *  sources, then enforces author + shape diversity. Returns rank-ordered (index 0 = strongest). */
+function pickBest(tweets: TwttrTweet[], max: number): IdeaWinner[] {
+  const now = Date.now();
+  const base = tweets.filter((t) =>
+    t.author && t.text && !t.isReply && t.text.length >= 40 &&
+    !looksLikeRT(t.text) && isEnglish(t.text, t.lang) && !isBait(t.text));
+  // Recency is a PREFERENCE, not a hard gate: prefer fresh, but on a quiet/evergreen niche fall
+  // back to everything usable rather than fail (the empty-pool "broader niche" bug).
+  const win = (days: number) => base.filter((t) => t.postedAt && now - t.postedAt < days * DAY_MS);
+  let pool = win(21);
+  if (pool.length < 6) pool = win(60);
+  if (pool.length < 3) pool = base; // recency emptied it (old/undated niche) → remix what we have
+  const medUnknown = percentile(pool.filter((t) => !t.followers).map((t) => (t.likes ?? 0) + (t.reposts ?? 0)).sort((a, b) => a - b), 0.5);
+  let scored = pool.map((t) => { const s = scoreWinner(t, medUnknown); return { t, eng: s.eng, score: s.score, shape: classifyShape(t.text) }; });
+  // Engagement floor is also a PREFERENCE: apply it only if enough clear it, else keep the ranked
+  // pool (a quiet niche still gets ideas — better mediocre exemplars than a hard failure).
+  const floor = Math.max(10, percentile(scored.map((s) => s.eng).sort((a, b) => a - b), 0.40));
+  const floored = scored.filter((s) => s.eng >= floor);
+  if (floored.length >= 3) scored = floored;
+  const keptTok: Set<string>[] = [];
+  scored = scored.filter((s) => { const tk = ideaTokens(s.t.text); if (keptTok.some((k) => jaccard(tk, k) >= INPUT_DEDUP)) return false; keptTok.push(tk); return true; }); // drop reposted/screenshotted dupes
+  scored.sort((a, b) => b.score - a.score);
+  const out: IdeaWinner[] = [];
+  const perAuthor = new Map<string, number>(); const perShape = new Map<Shape, number>();
+  const shapeCap = Math.ceil(max * 0.4); const enforceShape = scored.length >= 5;
+  for (let rank = 0; rank < scored.length && out.length < max; rank++) {
+    const s = scored[rank]; const ak = s.t.author.toLowerCase();
+    if ((perAuthor.get(ak) ?? 0) >= 2) continue;                                   // ≤2 per author
+    if (enforceShape && (perShape.get(s.shape) ?? 0) >= shapeCap) continue;        // ≤40% per shape (relaxed when thin)
+    perAuthor.set(ak, (perAuthor.get(ak) ?? 0) + 1);
+    perShape.set(s.shape, (perShape.get(s.shape) ?? 0) + 1);
+    out.push({ ...s.t, shape: s.shape });
+  }
+  return out;
+}
+
+/** The user's own recent posts, pulled from the X-data API (from:<handle>) and cached.
+ *  `posts` (text) powers idea de-dupe (24h TTL is fine); `stats` (real views/engagement)
+ *  powers the momentum "views today" readout and wants fresher (60-min refresh on open).
+ *  Best-effort everywhere: never throws, degrades to stale/empty if no handle / budget. */
+const OWN_POSTS_TTL = 24 * HOUR_MS;     // idea de-dupe text
+const OWN_STATS_TTL = 60 * 60_000;      // 60 min — real "views today" stat
+interface OwnPostsCache { posts: string[]; stats?: OwnPost[]; at: number; handle: string }
+let ownStats: OwnPost[] | undefined;    // in memory so the strip renders synchronously
+export async function myHandle(): Promise<string> { return (((await getLocal(CONFIG.X_MY_HANDLE_KEY)) as string) || "").replace(/^@/, "").trim(); }
+/** One from:<handle> search-v3 call → cache both text (de-dupe) and stats (views). */
+async function fetchOwnData(handle: string): Promise<OwnPostsCache | null> {
+  const res = await send<{ ok?: boolean; data?: unknown; error?: string }>({
+    type: "TWTTR_GET", path: "search-v3", query: { type: "Latest", count: "30", query: `from:${handle}` }, intent: true,
+  });
+  if (!res?.ok || normalizeWatchHandle(handle) !== replyLog.ownerHandle) return null; // failed or stale owner
+  const stats = pickOwnPostsWithStats(res.data, handle, 15);
+  const cache: OwnPostsCache = { posts: stats.map((s) => s.text), stats, at: Date.now(), handle };
+  safeSet({ [CONFIG.X_MY_POSTS_KEY]: cache });
+  ownStats = stats;
+  refreshInboundScopes();
+  reconcileIdeasWithOwnPosts();
+  return cache;
+}
+async function getOwnPosts(): Promise<{ text: string; likes?: number; reposts?: number }[]> {
+  const handle = await myHandle();
+  if (!handle) return [];
+  const toLite = (c?: OwnPostsCache | null) =>
+    c?.stats?.length ? c.stats.map((s) => ({ text: s.text, likes: s.likes, reposts: s.reposts })) : (c?.posts ?? []).map((t) => ({ text: t }));
+  const cached = (await getLocal(CONFIG.X_MY_POSTS_KEY)) as OwnPostsCache | undefined;
+  if (cached && cached.handle === handle && Date.now() - cached.at < OWN_POSTS_TTL) { ownStats = cached.stats ?? ownStats; return toLite(cached); }
+  const fresh = await fetchOwnData(handle);
+  return toLite(fresh ?? (cached?.handle === handle ? cached : undefined));
+}
+/** Refresh the real "views today" stat (60-min TTL). Fired on dock open; re-renders on change. */
+async function refreshOwnStats(): Promise<void> {
+  if (invalidated) return;
+  const handle = await myHandle();
+  if (!handle) { if (ownStats) { ownStats = undefined; renderDock(); } return; }
+  const cached = (await getLocal(CONFIG.X_MY_POSTS_KEY)) as OwnPostsCache | undefined;
+  if (cached && cached.handle === handle && Date.now() - cached.at < OWN_STATS_TTL) {
+    ownStats = cached.stats;
+    if (reconcileIdeasWithOwnPosts()) renderDock();
+    return;
+  }
+  const before = ownStats;
+  await fetchOwnData(handle);
+  if (ownStats !== before) renderDock();
+}
+/** Real X-reported views + post count for TODAY (from the API stats), for the momentum strip. */
+function ownViewsToday(): { posts: number; views: number; hasViews: boolean } {
+  const today = dayKey(Date.now());
+  const todays = (ownStats ?? []).filter((s) => s.postedAt && dayKey(s.postedAt) === today);
+  const withViews = todays.filter((s) => typeof s.views === "number");
+  return { posts: todays.length, views: withViews.reduce((a, s) => a + (s.views ?? 0), 0), hasViews: withViews.length > 0 };
+}
+/** Posts you shipped TODAY via the ideas tab — the momentum "posts" consistency signal. */
+function postedToday(): number {
+  const today = dayKey(Date.now());
+  return ideaQueue.filter((i) => i.status === "posted" && i.postedAt && dayKey(i.postedAt) === today).length;
+}
+
+function dailyGoalTracker(counts: { replies: number; posts: number }): HTMLElement {
+  const wrap = document.createElement("section"); wrap.className = "day-goals"; wrap.setAttribute("aria-label", "Today's activity goals");
+  const active = (Object.keys(dailyGoals) as Array<keyof DailyGoals>).filter((key) => dailyGoals[key] > 0);
+  const complete = active.filter((key) => counts[key] >= dailyGoals[key]).length;
+  const head = document.createElement("div"); head.className = "dg-head";
+  const title = document.createElement("span"); title.className = "dg-title"; title.textContent = "Today";
+  const summary = document.createElement("span"); summary.className = "dg-summary"; summary.textContent = active.length ? `${complete}/${active.length} goals complete` : "Goals are off";
+  const edit = document.createElement("button"); edit.className = "dg-edit"; edit.textContent = "Edit goals"; edit.onclick = () => void send({ type: "OPEN_SIDE_PANEL" });
+  head.append(title, summary, edit); wrap.append(head);
+  const grid = document.createElement("div"); grid.className = "dg-grid";
+  const specs: Array<{ key: keyof DailyGoals; label: string; view: DockView; title: string }> = [
+    { key: "replies", label: "Replies", view: "replies", title: "Only replies matched through RapidAPI or explicitly marked as posted count here." },
+    { key: "posts", label: "Posts", view: "ideas", title: "X-detected originals today, or posts explicitly marked shipped in Goobi when X data is unavailable." },
+  ];
+  for (const spec of specs) {
+    const target = dailyGoals[spec.key], done = counts[spec.key], met = target > 0 && done >= target;
+    const item = document.createElement("button"); item.className = "dg-item" + (met ? " done" : ""); item.title = `${spec.title} Safety and quality limits always override volume goals.`;
+    item.setAttribute("aria-label", `${spec.label}: ${target > 0 ? `${done} of ${target}` : "goal off"}`);
+    item.onclick = () => { dockView = spec.view; relationshipsOpen = false; replyToolsOpen = false; renderDock(); };
+    const top = document.createElement("span"); top.className = "dg-top";
+    const label = document.createElement("span"); label.className = "dg-label"; label.textContent = spec.label;
+    const count = document.createElement("span"); count.className = "dg-count"; count.textContent = target > 0 ? `${done}/${target}` : "Off";
+    top.append(label, count);
+    const track = document.createElement("span"); track.className = "dg-track"; const fill = document.createElement("span"); fill.className = "dg-fill"; fill.style.width = `${dailyGoalPercent(done, target)}%`; track.append(fill);
+    item.append(top, track); grid.append(item);
+  }
+  wrap.append(grid); return wrap;
+}
+
+/* ---- Engagement learning loop ("who you show up with" + the Tier-2 measure-pass) ----
+ * A once-a-day, dayKey-gated pass that (A) folds your own posts' real view-growth into a
+ * bounded trend, and (B) fetches the real engagement your recent replies earned
+ * (user-replies-v2), matches each back to a stored reply by text, and writes it into the
+ * dormant SentRecord.outcome slot. Per-account aggregates are recomputed LIVE from the
+ * reply log (idempotent) — only the own-post trend + scan gates persist. */
+const LEARN_SCAN_ENABLED = true;   // the once-daily API fetch (Tier-1 ranking itself needs no fetch)
+const SETTLE_DAYS = 2;             // freeze a reply's measured outcome once it's this old
+const VERIFY_MIN_AGE_MS = 6 * 60_000;  // give X/provider timelines time to publish the reply before matching
+const VERIFY_RETRY_MS = 30 * 60_000;   // a successful no-match waits; avoids hammering the expensive timeline endpoint
+const VERIFY_WINDOW_MS = 72 * HOUR_MS; // same honest attribution window as matchOutcomes
+interface DailySnap extends DailyDelta { day: string; followers?: number; } // followers = free daily snapshot (already in storage) → the measured "picking up" trend
+interface LearnStore { handle: string; scanDay: string; measureDay?: string; inboundDay?: string; measureAt?: number; restId?: string; prevById: Record<string, PostMetrics>; snaps: Record<string, DailySnap>; answeredThreadIds?: Record<string, number>; }
+function freshLearn(handle: string): LearnStore { return { handle, scanDay: "", prevById: {}, snaps: {} }; }
+let learn: LearnStore = freshLearn("");
+let learnBusy = false;
+let verifyTimer: ReturnType<typeof setTimeout> | undefined;
+
+/** A text-bearing record gets an early API proof pass even when the user manually confirmed it.
+ * Proven provisional outcomes become due once more at settlement age. This closes the old gap
+ * where Fresh Reach's manual handoff waited until the daily pass and could roll out of the recent
+ * reply window before it ever acquired its reply tweet id. */
+function pendingVerification(now: number): SentRecord | undefined {
+  return [...replyLog.sent].reverse().find((r) => {
+    const age = now - r.at;
+    if (!(r.norm || r.snippet) || age < VERIFY_MIN_AGE_MS || age > VERIFY_WINDOW_MS || r.outcome?.frozen) return false;
+    return !r.outcome?.tweetId || age >= SETTLE_DAYS * 24 * HOUR_MS;
+  });
+}
+function verificationDue(now: number): boolean {
+  const pending = pendingVerification(now);
+  if (!pending) return false;
+  const retry = pending.outcome?.tweetId ? 12 * HOUR_MS : VERIFY_RETRY_MS;
+  return !learn.measureAt || learn.measureAt < pending.at || now - learn.measureAt >= retry;
+}
+function scheduleReplyVerification(): void {
+  if (verifyTimer != null) return;
+  verifyTimer = setTimeout(() => {
+    verifyTimer = undefined;
+    if (!invalidated && !paused) void maybeRunDailyLearn();
+  }, VERIFY_MIN_AGE_MS + 30_000);
+}
+function pruneSnaps(snaps: Record<string, DailySnap>): void {
+  const cut = dayKey(Date.now() - 60 * 24 * HOUR_MS);
+  for (const k of Object.keys(snaps)) if (k < cut) delete snaps[k];
+}
+/** Own-posts' real view-growth this week (X-reported), summed over the daily snaps. */
+function weeklyViewGrowth(): { views: number; days: number } {
+  const cut = dayKey(Date.now() - 7 * 24 * HOUR_MS);
+  let views = 0, days = 0;
+  for (const [k, s] of Object.entries(learn.snaps)) if (k >= cut) { views += s.views; days++; }
+  return { views, days };
+}
+/** Fetch your recent replies' real engagement, match each to a stored reply, and write the
+ *  outcome (likes/replies). Provisional until SETTLE_DAYS old, then frozen. Best-effort. */
+async function runMeasurePass(handle: string, today: string): Promise<void> {
+  if (!replyLog.sent.length && !inbound.length) { learn.measureDay = today; learn.measureAt = Date.now(); return; }
+  let restId = learn.restId;
+  if (!restId) {
+    const ures = await send<{ ok?: boolean; data?: unknown; error?: string }>({ type: "TWTTR_GET", path: "user", query: { username: handle }, intent: true });
+    if (invalidated || paused || learn.handle !== handle || normalizeWatchHandle(handle) !== inboundOwner) return;
+    if (ures?.error === "no-twttr-config") { twttrUnconfigured = true; return; } // no key → stop trying until settings change
+    const u = ures?.ok ? parseUser(ures.data) : null;
+    if (!u?.id) return; // couldn't resolve rest_id — retry next day, don't burn the gate
+    restId = u.id;
+  }
+  const rres = await send<{ ok?: boolean; data?: unknown; error?: string }>({ type: "TWTTR_GET", path: "user-replies-v2", query: { user: restId, count: "80" }, intent: true });
+  if (invalidated || paused || learn.handle !== handle || normalizeWatchHandle(handle) !== inboundOwner) return;
+  if (rres?.error === "no-twttr-config") { twttrUnconfigured = true; return; }
+  if (!rres?.ok) return; // budget/HTTP error — retry next day
+  const now = Date.now();
+  const parsed = parseTimelineTweets(rres.data);
+  const ownReplies = parsed.filter((t) => t.isReply && t.text && (t.authorId ? t.authorId === restId : t.author.toLowerCase() === handle.toLowerCase()));
+  // Reuse conversation context already returned with the user's replies.
+  const evidence = inboundEvidence();
+  for (const t of ownReplies) evidence.ownReplyIds.add(t.id);
+  addInbound(inboundFromSearch(parsed, handle, new Set(), now, 60, { ...evidence, ownerId: restId }));
+  refreshInboundScopes(evidence.ownReplyIds);
+  learn.answeredThreadIds ??= {};
+  for (const t of ownReplies) if (t.replyToId) learn.answeredThreadIds[t.replyToId] = t.postedAt ?? now; // exact parent join: this inbound status was actually answered
+  pruneAnsweredThreadIds(now);
+  foldRelationshipMemory(); // preserve exact completed exchanges beyond the short thread-clearing window
+  const fetched: FetchedReply[] = ownReplies
+    .map((t) => ({ text: t.text, at: t.postedAt, likes: t.likes, replies: t.replies, views: t.views, reposts: t.reposts, id: t.id })); // views/reposts/id ride the same paid response — views = distribution (the thing the ranker actually decides), id enables future ground-truth fetches
+  let wrote = 0;
+  for (const mt of matchOutcomes(fetched, replyLog.sent)) {
+    const rec = replyLog.sent[mt.index];
+    if (!rec || rec.outcome?.frozen) continue; // frozen = settled, never re-touch
+    rec.outcome = mergeReplyOutcomes(rec.outcome, {
+      at: now,
+      likes: mt.likes,
+      replies: mt.replies,
+      views: mt.views,
+      reposts: mt.reposts,
+      tweetId: mt.replyId,
+      frozen: now - rec.at >= SETTLE_DAYS * 24 * HOUR_MS,
+    });
+    rec.confirmedAt ??= now;
+    rec.confirmation = "rapidapi";
+    wrote++;
+  }
+  if (fetched.length) learn.restId = restId; // cache the resolved id ONLY when it proved it works (returned replies) — a bad/transient resolve re-resolves next day instead of freezing
+  learn.measureDay = today;
+  learn.measureAt = now;
+  if (wrote) {
+    invalidateLearnedMults();
+    syncFreshReachShortlistIntoRadar();
+    safeSet({ [CONFIG.X_REPLY_LOG_KEY]: replyLog });
+  }
+  safeSet({ [CONFIG.X_LEARN_STATS_KEY]: learn });
+}
+/** The once-daily learning pass, dayKey-gated + idempotent. Fired on dock open. */
+async function maybeRunDailyLearn(): Promise<void> {
+  if (invalidated || paused || learnBusy || !LEARN_SCAN_ENABLED || twttrUnconfigured) return;
+  const handle = await myHandle();
+  if (!handle || learnBusy || invalidated || paused || normalizeWatchHandle(handle) !== inboundOwner) return;
+  if (editLearningOn && getSelf() === inboundOwner) {
+    // Only an existing opt-in profile is eligible for a weekly refresh.
+    void send({type:"LEARN_REPLY_VOICE",username:inboundOwner});
+  }
+  if (learn.handle !== handle) learn = freshLearn(handle); // handle switch → reset the trend
+  const today = dayKey(Date.now());
+  // The engaged-back join runs on EVERY dock open (pure, idempotent, $0) — new notification
+  // events since the morning pass still credit same-day; the day-gate below only guards fetches.
+  if (fillAuthorReplied(inbound, replyLog.sent) > 0) safeSet({ [CONFIG.X_REPLY_LOG_KEY]: replyLog });
+  const verifyDue = verificationDue(Date.now());
+  if (learn.scanDay === today && learn.measureDay === today && learn.inboundDay === today && !verifyDue) return; // daily passes done; pending new replies may still request one verification
+  learnBusy = true;
+  try {
+    // (A) own-post view-growth trend — CONSUME the momentum cache only. refreshOwnStats (fired
+    // first on dock-open) owns the from:<handle> fetch, so the two paths can't double-bill it;
+    // no fresh cache yet → skip the fold this open, pick it up next time.
+    if (learn.scanDay !== today) {
+      let stats: OwnPost[] | undefined;
+      const cached = (await getLocal(CONFIG.X_MY_POSTS_KEY)) as OwnPostsCache | undefined;
+      if (cached?.handle === handle && Date.now() - cached.at < OWN_STATS_TTL) stats = cached.stats;
+      const fresh = (await getLocal(CONFIG.X_LEARN_STATS_KEY)) as LearnStore | undefined; // multi-tab race: re-read after await
+      if (invalidated || learn.handle !== handle || normalizeWatchHandle(handle) !== inboundOwner) return;
+      if (fresh && fresh.handle === handle) learn = fresh;
+      const day2 = dayKey(Date.now());
+      if (stats && learn.scanDay !== day2) {
+        const { delta, nextPrev } = foldOwnDelta(learn.prevById, stats);
+        learn.snaps[day2] = { day: day2, ...delta, followers: myFollowers || undefined }; // free follower snapshot → measured trend
+        learn.prevById = nextPrev;
+        learn.scanDay = day2;
+        pruneSnaps(learn.snaps);
+        safeSet({ [CONFIG.X_LEARN_STATS_KEY]: learn });
+      }
+    }
+    // (B) Tier-2 measure-pass — the real engagement your replies earned.
+    if (learn.measureDay !== today || verifyDue) await runMeasurePass(handle, today);
+    // (C) Who showed up for you — one ambient search a day backfills replies and mentions, so the
+    // Showed up queue fills without visiting /notifications.
+    if (!invalidated && !paused && !twttrUnconfigured && learn.handle === handle && learn.inboundDay !== today) await backfillInbound(handle, today);
+  } finally { learnBusy = false; renderDock(); }
+}
+
+function inboundEvidence() {
+  const ownReplyIds = new Set<string>();
+  for (const row of replyLog.sent) if (row.outcome?.tweetId) ownReplyIds.add(row.outcome.tweetId);
+  return {
+    ownerId: learn.restId || ownStats?.find((p) => p.authorId)?.authorId,
+    ownPostIds: new Set(ownStats?.map((p) => p.id)), ownReplyIds,
+  };
+}
+
+function visibleOriginalIds(): Set<string> {
+  const now = Date.now();
+  const ids = profileState?.ownerHandle === inboundOwner ? profileState?.visiblePosts : undefined;
+  return new Set(Object.entries(ids ?? {}).filter(([id, at]) => /^\d+$/.test(id) && at <= now && now - at <= 60 * DAY_MS).map(([id]) => id));
+}
+function refreshInboundScopes(replies?: Set<string>): void {
+  if (!inboundOwner || inboundOwner !== replyLog.ownerHandle || !inboundStore.length) return;
+  const evidence = inboundEvidence();
+  for (const id of visibleOriginalIds()) evidence.ownPostIds.add(id);
+  const updated = scopeInboundRecords(inboundStore, inboundOwner, evidence.ownPostIds, replies ?? evidence.ownReplyIds);
+  if (updated === inboundStore) return;
+  inboundStore = updated;
+  syncInboundOwner(true);
+  schedulePersistInbound();
+}
+
+/** X's notification links open an individual reply. Only join a previously observed direct
+ * recipient to a single visible parent in adjacent cells on that exact conversation page.
+ * No parent inference from neighboring feed posts or comments below the focus. */
+function observeVisibleParent(): void {
+  const match = location.pathname.match(/^\/(\w+)\/status\/(\d+)\/?$/i);
+  if (!match || !inboundOwner || getSelf() !== inboundOwner || inboundOwner !== replyLog.ownerHandle) return;
+  const prior = inbound.find(e => e.postId === match[2] && e.handle === match[1].toLowerCase() &&
+    e.kind === "reply" && !e.replyToId);
+  if (!prior) return;
+  const [parent, focus] = document.querySelectorAll<HTMLElement>('[data-testid="primaryColumn"] article[data-testid="tweet"]');
+  if (!parent || !focus || isPromoted(parent) || isPromoted(focus)) return;
+  const parentCell = parent.closest('[data-testid="cellInnerDiv"]');
+  const focusCell = focus.closest('[data-testid="cellInnerDiv"]');
+  if (!parentCell || !focusCell || parentCell.nextElementSibling !== focusCell) return;
+  const info = statusInfo(parent), target = statusInfo(focus);
+  if (!info || info.author.toLowerCase() !== inboundOwner || target?.id !== prior.postId ||
+      target?.author.toLowerCase() !== prior.handle || info.id === target.id) return;
+  const at = postedAtMs(parent);
+  if (!at || at >= prior.at || !outerText(focus) || outerText(focus).slice(0, 240) !== prior.text) return;
+  const evidence = inboundEvidence();
+  const replyScope = evidence.ownReplyIds.has(info.id) ? "thread" : evidence.ownPostIds.has(info.id) || visibleOriginalIds().has(info.id) ? "original" : "unknown";
+  // Older notifications did not retain account ownership. Require an exact
+  // timestamp and a separately verified original before upgrading one.
+  if (prior.legacy && (replyScope !== "original" || postedAtMs(focus) !== prior.at)) return;
+  if (addInbound([{ ...prior, legacy:false, replyToId: info.id, replyScope }],false)) {
+    safeSet({ [CONFIG.X_SUPPORTERS_KEY]: inboundStore });
+  }
+}
+
+function historyCheckError(response?: { error?: string; status?: number }): string {
+  const status = response?.status;
+  if (response?.error === "endpoint-disabled") return "Search is unavailable on this plan. Use Best bets to check individual posts.";
+  if (response?.error === "invalid-twttr-key") return "The X data key is a placeholder or malformed. Check it in Best bets.";
+  if (response?.error === "no-twttr-config") return "X data is disconnected. You can still collect replies in Notifications.";
+  if (response?.error?.startsWith("budget-")) return "Goobi’s X data budget has paused searches.";
+  if (status === 401 || status === 403) return `X data access denied (HTTP ${status}). Check the RapidAPI key and subscription.`;
+  if (status === 429) return /quota|plan|exhaust/i.test(response?.error ?? "") ? "X data provider quota reached (HTTP 429)." : "X data provider rate limit reached (HTTP 429).";
+  if (status) return `X data search failed (HTTP ${status}). Saved history is unchanged.`;
+  return "X data provider unavailable. Saved history is unchanged.";
+}
+let lastHistoryCheck = "";
+
+/** One ambient search per day. A user-requested check stays within the same provider budget. */
+async function backfillInbound(handle: string, today: string, manual = false): Promise<string | undefined> {
+  const h = normalizeWatchHandle(handle);
+  if (!/^[a-z0-9_]{1,15}$/.test(h) || h !== inboundOwner) return;
+  const res = await send<{ ok?: boolean; data?: unknown; error?: string; status?: number }>({
+    type: "TWTTR_GET", path: "search-v3", query: { type: "Latest", count: manual ? "50" : "20", query: `(to:${h} OR @${h}) -from:${h}` }, intent: manual,
+  });
+  if (invalidated || paused || learn.handle !== handle || h !== inboundOwner || (getSelf() && getSelf() !== h)) return;
+  if (res?.error === "endpoint-disabled") {
+    const stopped = () => invalidated || paused || learn.handle !== handle || h !== inboundOwner || getSelf() !== h;
+    const profile = await send<{ok?:boolean; data?:unknown; error?:string; status?:number}>({type:"TWTTR_GET",path:"user",query:{username:h},intent:manual});
+    const user = profile?.ok ? parseUser(profile.data) : null;
+    if (stopped()) return;
+    if (!user || user.handle.toLowerCase() !== h || !/^\d+$/.test(user.id)) return historyCheckError(profile);
+    const result = await backfillOriginals({
+      owner:h,ownerId:user.id,now:Date.now(),recentOnly:true,stopped, originals:new Set(),ownReplies:inboundEvidence().ownReplyIds,
+      async fetchPage(path,query) {
+        return (await send<{ok:boolean; data?:unknown; error?:string; status?:number}>({type:"TWTTR_GET",path,query,intent:manual})) ?? {ok:false};
+      },
+      async save(batch) { if (!stopped() && addInbound(batch,false)) safeSet({[CONFIG.X_SUPPORTERS_KEY]:inboundStore}); },
+    });
+    if (stopped()) return;
+    if (!result.checked) return result.reason;
+    learn.inboundDay = today;
+    safeSet({[CONFIG.X_LEARN_STATS_KEY]:learn});
+    return "";
+  }
+  if (manual && !res?.ok) return historyCheckError(res);
+  learn.inboundDay = today;
+  // A direct parent can upgrade a previously seen DOM record. Merge by owner and status ID.
+  const changed = res?.ok && addInbound(inboundFromSearch(parseTimelineTweets(res.data), h, new Set(), Date.now(), 60, inboundEvidence()), false);
+  // A click can leave the page before the DOM debounce fires. Save the successful
+  // batch and its daily gate together so navigation cannot strand today's results.
+  safeSet({ [CONFIG.X_LEARN_STATS_KEY]: learn, ...(changed ? { [CONFIG.X_SUPPORTERS_KEY]: inboundStore } : {}) });
+  return res?.ok ? "" : historyCheckError(res);
+}
+
+/* Device-local, owner-scoped evidence from visible posts, notifications and optional daily search. */
+let inboundStore: EngagedRecord[] = [];
+let inbound: EngagedRecord[] = [];
+let inboundKeys = new Set<string>();
+let inboundRevision = 0;
+let inboundOwner = "";
+let legacyInboundOwner = "";
+let pendingLegacyInbound: unknown[] | undefined;
+let relationshipMemory: RelationshipMemoryStore = freshRelationshipMemory();
+let relationshipPersist: Promise<void> = Promise.resolve();
+/** Fold either-arrival-order proof (notifications or reply history), then union with storage so
+ * concurrent X tabs cannot erase exchanges. Exact parent IDs make this idempotent. */
+function foldRelationshipMemory(): void {
+  const owner = inboundOwner;
+  if (!owner || normalizeWatchHandle(learn.handle) !== owner) return;
+  const folded = foldCompletedExchanges(relationshipMemory, owner, inbound, learn.answeredThreadIds, Date.now());
+  relationshipMemory = folded.store;
+  if (!folded.changed) return;
+  relationshipPersist = relationshipPersist.then(async () => {
+    const stored = await getLocal(CONFIG.X_RELATIONSHIP_MEMORY_KEY) as RelationshipMemoryStore | undefined;
+    relationshipMemory = mergeRelationshipMemory(stored, relationshipMemory, Date.now());
+    safeSet({ [CONFIG.X_RELATIONSHIP_MEMORY_KEY]: relationshipMemory });
+  }).catch(() => {});
+}
+// Reply postIds the user has explicitly MARKED DONE in "tend your threads" (device-local). Pruned to
+// the live harvest on persist so it can't grow unbounded as old events age out of the window.
+let threadsDone = new Set<string>();
+let allDone = new Set<string>();
+function hydrateThreadsDone(arr: unknown): void {
+  allDone = new Set(Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string")
+    .map((x) => x.includes(":") ? x : legacyInboundOwner + ":" + x) : []);
+  selectThreadsDone();
+}
+function selectThreadsDone(): void {
+  const prefix = inboundOwner + ":";
+  threadsDone = new Set([...allDone].filter((id) => id.startsWith(prefix)).map((id) => id.slice(prefix.length)));
+}
+const ANSWERED_THREAD_KEEP_MS = TEND_WINDOW_MS + 2 * 24 * HOUR_MS; // provider's recent-40 window may roll before the 3d tend queue does
+const ANSWERED_THREAD_CAP = 500;
+function pruneAnsweredThreadIds(now: number): void {
+  const entries = Object.entries(learn.answeredThreadIds ?? {})
+    .filter(([id, at]) => !!id && typeof at === "number" && now - at <= ANSWERED_THREAD_KEEP_MS && now >= at)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, ANSWERED_THREAD_CAP);
+  learn.answeredThreadIds = Object.fromEntries(entries);
+}
+/** Hide only exact completions for this owner. A draft or typing session never counts. */
+function completedThreadIds(): Set<string> {
+  const done = new Set(threadsDone);
+  if (!inboundOwner) return done;
+  if (normalizeWatchHandle(learn.handle) === inboundOwner) {
+    for (const id of Object.keys(learn.answeredThreadIds ?? {})) done.add(id);
+  }
+  if (replyLog.ownerHandle === inboundOwner) {
+    for (const r of replyLog.sent) if (r.postId && isConfirmedReply(r)) done.add(r.postId);
+  }
+  return done;
+}
+function persistThreadsDone(): void {
+  if (!inboundOwner) return;
+  const live = new Set(inboundStore.map((e) => e.ownerHandle + ":" + e.postId));
+  for (const id of threadsDone) allDone.add(inboundOwner + ":" + id);
+  allDone = new Set([...allDone].filter((id) => live.has(id)));
+  safeSet({ [CONFIG.X_THREADS_DONE_KEY]: [...allDone] });
+}
+
+/** A changed signed-in account must not inherit another account's supporters. */
+function syncInboundOwner(refresh = false): void {
+  const signedIn = getSelf() || selfHandle;
+  if (!replyLog.ownerHandle && signedIn) hydrateReplyLog(pendingReplyLog, normalizeWatchHandle(signedIn));
+  const configured = replyLog.ownerHandle;
+  const owner = configured && signedIn && configured !== signedIn ? "" : configured || signedIn;
+  const changed = owner !== inboundOwner;
+  if (!changed && !refresh) return;
+  if (changed) lastHistoryCheck = "";
+  inboundOwner = owner;
+  if (owner && !legacyInboundOwner) {
+    legacyInboundOwner = owner;
+    if (pendingLegacyInbound) {
+      inboundStore = mergeInboundRecords(pendingLegacyInbound, inboundStore, Date.now(), owner);
+      pendingLegacyInbound = undefined;
+      schedulePersistInbound();
+    }
+    allDone = new Set([...allDone].map((key) => key.startsWith(":") ? owner + key : key));
+  }
+  const owned = inboundStore.filter((e) => e.ownerHandle === owner);
+  inboundKeys = new Set(owned.map((e) => e.key));
+  // Keep the raw history intact. Exact reciprocal solicitations get neither a
+  // recommendation nor relationship credit. Simple reactions remain reviewable.
+  inbound = owned.filter((e) => !e.text || xSurfaceRisk(e.text) !== "promotional");
+  inboundRevision++;
+  if (changed) { selectThreadsDone(); if (!refresh) renderDock(); }
+}
+function hydrateInbound(arr: unknown): void {
+  // On a first load with no saved handle the profile link may render after storage.
+  // Wait for the signed-in identity before migrating or rewriting unstamped records.
+  pendingLegacyInbound = !legacyInboundOwner && Array.isArray(arr) && arr.some((e) => !e?.ownerHandle) ? arr : undefined;
+  // A storage clear is authoritative. Otherwise union concurrent captures, including any
+  // pending in this tab's debounce window. Only repair storage when its value differs.
+  inboundStore = Array.isArray(arr) && arr.length
+    ? mergeInboundRecords(arr, inboundStore, Date.now(), legacyInboundOwner) : [];
+  syncInboundOwner(true);
+  refreshInboundScopes();
+  if (!pendingLegacyInbound && Array.isArray(arr) && JSON.stringify(arr) !== JSON.stringify(inboundStore)) schedulePersistInbound();
+}
+let persistInboundTimer: number | undefined;
+function schedulePersistInbound(): void {
+  if (persistInboundTimer) return;
+  persistInboundTimer = setTimeout(() => {
+    persistInboundTimer = undefined;
+    safeSet({ [CONFIG.X_SUPPORTERS_KEY]: inboundStore });
+  }, 1500) as unknown as number;
+}
+function addInbound(records: EngagedRecord[], debounce = true): boolean {
+  if (!records.length) return false;
+  const merged = mergeInboundRecords(inboundStore, records, Date.now());
+  if (merged.length === inboundStore.length && merged.every((e, i) => {
+    const old = inboundStore[i];
+    return e.key === old.key && e.ownerHandle === old.ownerHandle && e.kind === old.kind && e.replyScope === old.replyScope && e.replyToId === old.replyToId && !!e.legacy === !!old.legacy;
+  })) return false;
+  inboundStore = merged;
+  syncInboundOwner(true);
+  foldRelationshipMemory();
+  if (debounce) schedulePersistInbound();
+  renderDock();
+  return true;
+}
+function captureInbound(el: HTMLElement, info: { id: string; author: string }, direct: boolean, additions: EngagedRecord[]): void {
+  if (!inboundOwner || info.author.toLowerCase() === inboundOwner || isPromoted(el)) return;
+  if (inboundKeys.has(info.id) && !(direct && inbound.some((e) => e.key === info.id && (e.kind === "mention" || e.legacy)))) return;
+  const at = postedAtMs(el);
+  if (!at || at > Date.now() || Date.now() - at > 60 * DAY_MS) return;
+  // Never attribute a mention from an embedded quote to its outer author.
+  const text = Array.from(el.querySelectorAll('[data-testid="tweetText"]')).find((t) => !t.closest('[role="link"]'))?.textContent?.trim() || "";
+  const kind = inboundKind(inboundOwner, text, direct);
+  if (!kind) return;
+  additions.push({ ownerHandle: inboundOwner, at, handle: info.author, kind, postId: info.id, avatar: avatarUrl(el), name: displayName(el), text: text.slice(0, 240) || undefined, key: info.id, followers: authorReach.get(info.author.toLowerCase())?.followers });
+}
+/** Notifications can include recommendations and posts from followed accounts. Neither
+ * the route nor the presence of an article is evidence of an interaction. */
+function scanNotifications(history = false): void {
+  if (invalidated || !inboundOwner) return;
+  const additions: EngagedRecord[] = [];
+  document.querySelectorAll<HTMLElement>('article[data-testid="tweet"]').forEach((el) => {
+    const info = statusInfo(el);
+    if (!info) return;
+    const direct = isReplyToOwnPost(el, inboundOwner);
+    if (direct || !history) captureInbound(el, info, direct, additions);
+  });
+  if (addInbound(additions, !history) && history) safeSet({ [CONFIG.X_SUPPORTERS_KEY]: inboundStore });
+}
+
+/** The most recent avatar/display we've seen for a handle (for the insight rows). */
+function lastSeenFor(handle: string): string | undefined {
+  const h = handle.toLowerCase();
+  for (let i = replyLog.sent.length - 1; i >= 0; i--) { const s = replyLog.sent[i]; if (s.author?.toLowerCase() === h && s.avatar) return s.avatar; }
+  return undefined;
+}
+function letterChip(handle: string): HTMLElement {
+  const c = document.createElement("div"); c.className = "ins-av ins-av-l"; c.textContent = (handle[0] || "?").toUpperCase(); return c;
+}
+function avatarChip(handle: string, url?: string): HTMLElement {
+  if (!url) return letterChip(handle);
+  const img = document.createElement("img"); img.className = "ins-av"; img.src = url; img.referrerPolicy = "no-referrer";
+  img.onerror = () => img.replaceWith(letterChip(handle)); // expired pbs.twimg.com URL → degrade to the letter
+  return img;
+}
+function threadQueue(now = Date.now()) {
+  const confirmed = inboundOwner && replyLog.ownerHandle === inboundOwner ? replyLog.sent.filter(isConfirmedReply) : [];
+  return rankThreads(inbound, confirmed, now, 20, completedThreadIds(), supporterSignals(now), xSurfaceRisk);
+}
+
+function renderThreadsPanel(d: HTMLElement, queue: ReturnType<typeof threadQueue>): void {
+  const { rows, total, firstCount } = queue;
+  const wrap = document.createElement("div"); wrap.className = "insight rel-body";
+  {
+    const body = document.createElement("div"); body.className = "ins-body";
+    for (const [index, r] of rows.entries()) {
+      if (index === firstCount && firstCount > 0) {
+        const more = document.createElement("div"); more.className = "thread-more";
+        more.textContent = "Other recent conversations"; body.append(more);
+      }
+      const row = document.createElement("div"); row.className = "ins-row";
+      const profile = document.createElement("a");
+      profile.href = `https://x.com/${encodeURIComponent(r.handle)}`;
+      profile.target = "_blank"; profile.rel = "noopener noreferrer";
+      profile.setAttribute("aria-label", `Open @${r.handle}’s profile on X in a new tab`);
+      profile.append(avatarChip(r.handle, r.avatar)); row.append(profile);
+      const mid = document.createElement("div"); mid.className = "ins-mid";
+      const top = document.createElement("div"); top.className = "ins-top";
+      const h = document.createElement("span"); h.className = "ins-h"; h.textContent = "@" + r.handle; top.append(h);
+      // Freshness rides ON the age label (green = live) — a separate "● live" badge per row was
+      // pure noise once every row in a fresh harvest qualified.
+      const age = document.createElement("span"); age.className = "ins-ar"; age.textContent = r.ageLabel;
+      if (r.fresh === "live") { age.style.color = "#6fcf7f"; age.title = "Posted less than two hours ago"; }
+      top.append(age);
+      const relationship = document.createElement("span"); relationship.className = "ins-thin";
+      relationship.textContent = r.replyScope === "original" ? "On your original post" : r.kind === "reply" ? "↩ Replied to you" : "@ Mentioned you";
+      relationship.style.color = r.kind === "reply" ? "#8bd397" : "#d6b07c";
+      relationship.title = r.kind === "reply"
+        ? "This person replied directly to you. Goobi ranks it as a warm conversation."
+        : "This person mentioned you, but this is not confirmed as a comment on one of your posts.";
+      top.append(relationship);
+      if (r.replyDays >= 2) {
+        const visits = document.createElement("span"); visits.className = "ins-badge";
+        visits.textContent = `Replied on ${r.replyDays} days`;
+        visits.title = "Days with direct replies observed in the last 60 days"; top.append(visits);
+      }
+      if (r.reaction) {
+        const note = document.createElement("span"); note.className = "ins-thin"; note.textContent = "Simple reaction"; top.append(note);
+      }
+      if (r.tended) { const b = document.createElement("span"); b.className = "ins-thin"; b.textContent = "Possibly answered"; b.title = "You replied to this person later. It may have been on a different post."; top.append(b); }
+      mid.append(top);
+      if (r.text) {
+        const meta = document.createElement("div"); meta.className = "ins-meta";
+        meta.textContent = `"${r.text.length > 80 ? r.text.slice(0, 80) + "…" : r.text}"`;
+        meta.title = "Their reply or mention, from your local history.";
+        mid.append(meta);
+      }
+      row.append(mid);
+      if (r.postId && /^\d+$/.test(r.postId)) {
+        const acts = document.createElement("div"); acts.className = "thread-actions";
+        const postId = r.postId;
+        // A historical snippet can omit context. Draft only from the actual
+        // post, and keep the user's queue in place if it needs a new tab.
+        const visible = !!findPost(postId);
+        if (visible) {
+          const draft = document.createElement("button"); draft.className = "gx-btn";
+          draft.textContent = "Draft reply"; draft.setAttribute("aria-label", `Draft a reply to @${r.handle}`);
+          draft.onclick = () => {
+            if (!enabled || paused || invalidated) return;
+            const el = findPost(postId);
+            if (!el) { toast("That post moved. Open it on X to read and draft there."); renderDock(); return; }
+            el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+            openDraftFromEl(el);
+          };
+          acts.append(draft);
+        }
+        const link = document.createElement("a");
+        link.href = `https://x.com/${encodeURIComponent(r.handle)}/status/${postId}`;
+        link.target = "_blank"; link.rel = "noopener noreferrer";
+        link.className = visible ? "gx-btn secondary" : "gx-btn";
+        link.textContent = visible ? "Open post ↗" : "Read on X ↗";
+        link.title = "Open the full post in a new tab to read it or draft a reply there.";
+        link.setAttribute("aria-label", `Read @${r.handle}’s post on X in a new tab`);
+        const done = document.createElement("button"); done.className = "gx-btn secondary";
+        done.textContent = "Done"; done.setAttribute("aria-label", `Mark @${r.handle}’s thread done without posting`);
+        done.title = "Hide this conversation without recording a reply.";
+        done.onclick = () => { threadsDone.add(postId); persistThreadsDone(); toast(`Marked @${r.handle} done.`); renderDock(); };
+        acts.append(link, done); row.append(acts);
+      }
+      body.append(row);
+    }
+    const foot = document.createElement("div"); foot.className = "ins-foot";
+    foot.textContent = `Showing ${rows.length} of ${total} recent conversations. Done hides a thread without recording a reply.`;
+    foot.title = "Marking a thread done or confirming a reply to that exact post clears it. An optional history check can also match the parent post.";
+    body.append(foot);
+    wrap.append(body);
+  }
+  d.append(wrap);
+}
+
+function buildComments(ranked: ReturnType<typeof threadQueue>): HTMLElement {
+  const wrap = document.createElement("div"); wrap.className = "comments";
+  const intro = document.createElement("section"); intro.className = "comments-intro";
+  const title = document.createElement("div"); title.className = "comments-title"; title.textContent = ranked.firstCount ? `Start with ${ranked.firstCount === 1 ? "this conversation" : `these ${ranked.firstCount} people`}` : "Recent conversations";
+  const copy = document.createElement("div"); copy.className = "comments-copy";
+  copy.textContent = ranked.firstCount
+    ? "Recent replies and returning commenters come first. Open a post on X to see the full thread."
+    : "Replies and mentions from the last three days.";
+  intro.append(title, copy);
+  if (dailyDataAvailable && !twttrUnconfigured && inboundOwner && normalizeWatchHandle(learn.handle) === inboundOwner) {
+    const refresh = document.createElement("button"); refresh.className = "gx-btn";
+    refresh.textContent = learnBusy ? "Checking history…" : "Check recent comments";
+    refresh.title = "Checks recent replies. If search is unavailable, Goobi can read your five latest originals using your RapidAPI budget.";
+    refresh.disabled = learnBusy || paused;
+    refresh.onclick = async () => {
+      syncInboundOwner();
+      if (learnBusy || paused || !enabled || !inboundOwner || normalizeWatchHandle(learn.handle) !== inboundOwner) return;
+      learnBusy = true;
+      refresh.disabled = true;
+      refresh.textContent = "Checking history…";
+      try {
+        const failure = await backfillInbound(learn.handle, dayKey(Date.now()), true);
+        if (failure === undefined) return;
+        const people = Object.values(supporterSignals(Date.now())).filter(s => s.originalPosts).length;
+        lastHistoryCheck = failure || `Checked recent activity. ${people} people seen on your original posts in 60 days.`;
+        toast(lastHistoryCheck);
+      } finally { learnBusy = false; renderDock(); }
+    };
+    intro.append(refresh);
+    if (lastHistoryCheck) {
+      const message = document.createElement("div"); message.className = "comments-copy";
+      message.textContent = lastHistoryCheck; message.setAttribute("role", "status"); intro.append(message);
+    }
+  }
+  wrap.append(intro);
+  if (ranked.total) renderThreadsPanel(wrap, ranked);
+  else {
+    const empty = document.createElement("div"); empty.className = "comments-empty";
+    const message = document.createElement("div"); message.textContent = "No recent replies here yet. Visit X notifications so Goobi can find replies and mentions visible there.";
+    const scan = document.createElement("button"); scan.className = "gx-btn"; scan.textContent = "Open X notifications ↗";
+    scan.onclick = () => window.open("https://x.com/notifications", "_blank", "noopener");
+    empty.append(message, scan); wrap.append(empty);
+  }
+  return wrap;
+}
+
+function renderInsightPanel(d: HTMLElement): void {
+  const now = Date.now();
+  const agg = aggregateAccounts(replyLog.sent, now);
+  const { ranked, learning } = rankAccounts(agg);
+  const wrap = document.createElement("div"); wrap.className = "insight rel-body";
+  {
+    const body = document.createElement("div"); body.className = "ins-body";
+    // The OUTCOME half of momentum: is the account actually picking up? Measured per-post results,
+    // week over week, from the daily snaps — silent until both windows have real posts (no guessing).
+    const at = accountTrend(learn.snaps, now);
+    if (at) {
+      const t = document.createElement("div"); t.className = "ins-trend";
+      t.style.color = at.state === "picking-up" ? "#6fcf7f" : at.state === "cooling" ? "#d6604a" : "#8c7d68"; // color = state; a cooling trend must never render in positive green
+      const icon = at.state === "picking-up" ? "\u{1F4C8} " : at.state === "cooling" ? "\u{1F4C9} " : "\u2192 ";
+      const label = at.state === "picking-up" ? "Picking up" : at.state === "cooling" ? "Cooling" : "Steady";
+      const unit = at.metric === "views" ? "views" : "eng";
+      const fd = at.followerDelta;
+      t.textContent = `${icon}${label}: ~${fmtCount(Math.round(at.nowPer))} ${unit}/post this week vs ${fmtCount(Math.round(at.prevPer))} last week`
+        + (fd != null && fd !== 0 ? ` \u00B7 ${fd > 0 ? "+" : ""}${fd} followers` : "");
+      t.title = `Measured from ${at.metric === "views" ? "X-reported views" : "likes+reposts+replies"} on your own posts: ${at.nowPosts} post${at.nowPosts === 1 ? "" : "s"} this week vs ${at.prevPosts} last. Consistency compounds through repeat engagement (affinity + reputation) \u2014 X has no literal streak bonus, so this tracks RESULTS, not activity.`;
+      body.append(t);
+    }
+    const returns = inboundOwner && inboundOwner === replyLog.ownerHandle && communityReturns(inbound, replyLog.sent, now);
+    if (returns) {
+      const result = document.createElement("div"); result.className = "ins-fact";
+      result.textContent = `Of ${returns.people} people you replied to 7–21 days ago, Goobi saw ${returns.replied} reply to you within a week and ${returns.repeat} reply on multiple days.`;
+      result.title = "Each person counts once from your first confirmed reply in that window. Only direct replies observed on this device count. They may be on another post. Missing activity is unknown.";
+      body.append(result);
+    }
+    // The 14d funnel — measured totals that CO-OCCURRED, never attribution (profile clicks are
+    // invisible to us; follows can come from anywhere). The arc is the growth mechanism the
+    // 2026 pipeline scores (reply → profile visit → follow-author); the numbers are real.
+    {
+      const cutMs = now - 14 * 24 * HOUR_MS;
+      const cutF = dayKey(cutMs);
+      const verified = replyVerificationSummary(replyLog.sent, cutMs, now);
+      const sent14 = verified.confirmed;
+      if (sent14 > 0) {
+        const people = new Set(inbound.filter((e) => e.at >= cutMs).map((e) => e.handle.toLowerCase())).size;
+        let fDelta: number | undefined;
+        const withF = Object.values(learn.snaps).filter((sn) => sn.followers != null && sn.day >= cutF).sort((a, b) => (a.day < b.day ? -1 : 1));
+        if (withF.length >= 2 && withF[0].day !== withF[withF.length - 1].day) fDelta = (withF[withF.length - 1].followers as number) - (withF[0].followers as number);
+        const t2 = document.createElement("div"); t2.className = "ins-fact";
+        t2.textContent = `🔀 14d: ${sent14} verified ${sent14 === 1 ? "reply" : "replies"} → ${people} ${people === 1 ? "person" : "people"} engaged with you` + (fDelta != null ? ` → ${fDelta >= 0 ? "+" : ""}${fDelta} followers` : ""); // "engaged with you" (all inbound), deliberately NOT the join's stricter "engaged back"
+        t2.title = `Replies are actual X posts matched through RapidAPI or manually confirmed; ${verified.pending} recent attempt${verified.pending === 1 ? " is" : "s are"} still pending and excluded. The other totals co-occurred over 14 days — correlation, NOT attribution: profile clicks aren't visible and follows can come from anywhere.`;
+        body.append(t2);
+      }
+    }
+    // WHAT works for you (the feature learner): measured per-angle + the timing lever, min-N gated —
+    // below the gate a line simply doesn't render. Soft consumption only (the \u2605 on the angle chips).
+    {
+      const fl = learnFeatures(replyLog.sent, now);
+      const bits: Array<[string, string]> = [];
+      for (const a of fl.angles.slice(0, 2)) {
+        if (a.rel >= 1.15 || a.rel <= 0.85) bits.push([`${a.rel >= 1.15 ? "\u25B2" : "\u25BC"} ${catLabel(a.angle)} replies: ${a.rel.toFixed(1)}\u00D7 your avg (n=${a.n})`, "Reach-normalized engagement on your own measured replies, shrunk toward your mean. Correlation, not causation."]);
+      }
+      if (fl.ageGradient != null && (fl.ageGradient >= 1.5 || fl.ageGradient <= 0.67)) {
+        bits.push([`\u23F1 Replies to <15m-old posts earn ~${fl.ageGradient.toFixed(1)}\u00D7 your 1h+ ones (n=${fl.freshN} vs ${fl.staleN})`, "The timing lever measured on YOUR replies \u2014 the same early-window mechanism the ranker rewards."]);
+      }
+      for (const [txt, why] of bits) {
+        const li = document.createElement("div"); li.className = "ins-fact"; li.textContent = txt;
+        li.title = why + (fl.fitCorr != null ? ` (baseline priority\u2194outcome \u03C1=${fl.fitCorr.toFixed(2)}, n=${fl.nOut})` : "");
+        body.append(li);
+      }
+    }
+    // Profile check — the conversion surface (replies earn the click; the PROFILE converts it to a
+    // follow). Measured facts only: pinned-vs-your-best + bio presence. Silent without a harvest —
+    // it fills in the first time the user visits their own profile with Goobi on.
+    for (const f of profileCheck(profileStateForCurrentOwner(), ownStats ?? []).slice(0, 3)) {
+      const li = document.createElement("div"); li.className = f.level === "good" ? "ins-trend" : "ins-fact"; // green only for the ✓
+      li.textContent = (f.level === "act" ? "\u2192 " : "\u2713 ") + f.text;
+      li.title = f.why;
+      body.append(li);
+    }
+    const wk = weeklyViewGrowth();
+    if (wk.views > 0) { const t = document.createElement("div"); t.className = "ins-trend"; t.textContent = `Your posts: +${fmtCount(wk.views)} views ${wk.days >= 7 ? "this week" : `last ${wk.days}d`}`; t.title = "X-reported view growth on your own posts, summed from the daily scan."; body.append(t); }
+
+    if (agg.attributed < GLOBAL_THIN) {
+      const s = document.createElement("div"); s.className = "ins-learn";
+      s.textContent = `Still learning — ${agg.attributed}/${GLOBAL_THIN} replies logged. I'll map who you show up with around a dozen.`;
+      body.append(s);
+    } else {
+      const arrow = (t: ReturnType<typeof cadenceTrend>) => (t === "up" ? "↑" : t === "down" ? "↓" : t === "flat" ? "→" : "");
+      const truncated = replyLog.sent.length >= SENT_MAX;
+      for (const r of ranked) {
+        const row = document.createElement("div"); row.className = "ins-row";
+        row.append(avatarChip(r.handle, lastSeenFor(r.handle)));
+        const mid = document.createElement("div"); mid.className = "ins-mid";
+        const top = document.createElement("div"); top.className = "ins-top";
+        const h = document.createElement("span"); h.className = "ins-h"; h.textContent = "@" + r.handle;
+        top.append(h);
+        const tr = arrow(cadenceTrend(replyLog.sent, r.handle, now, truncated));
+        if (tr) { const a = document.createElement("span"); a.className = "ins-ar"; a.textContent = tr; a.title = "your reply cadence with them — not their response"; top.append(a); }
+        if (r.tier === "measured") { const b = document.createElement("span"); b.className = "ins-badge"; const rel = r.score! > agg.muObs * 1.1 ? "▲ above your avg" : r.score! < agg.muObs * 0.9 ? "▼ below" : "~ typical"; b.textContent = "✓ " + rel; b.title = "Backed by the real likes/replies your replies to them earned (reach-normalized)."; top.append(b); }
+        else if (r.thin) { const b = document.createElement("span"); b.className = "ins-thin"; b.textContent = "thin"; top.append(b); }
+        mid.append(top);
+        const meta = document.createElement("div"); meta.className = "ins-meta";
+        const days = Math.max(0, Math.round((now - r.lastAt) / (24 * HOUR_MS)));
+        meta.textContent = `${r.replies} ${r.replies === 1 ? "reply" : "replies"} · last ${days}d` + (r.backs ? ` · ↩ engaged back ×${r.backs}` : "") + (r.followers ? ` · ${fmtCount(r.followers)} followers` : "");
+        meta.title = "Reply attempts recorded through Goobi" + (r.backs ? `; "engaged back" = they replied to you within 72h of your reply (matched from your notifications — visit-dependent, may undercount, and can include replies to your own posts).` : "") + (r.followers ? "; their follower count when you replied — not a reach estimate." : ".");
+        mid.append(meta);
+        const bar = document.createElement("div"); bar.className = "ins-bar"; const fill = document.createElement("div"); fill.className = "ins-fill"; fill.style.width = Math.round(r.share * 100) + "%"; bar.append(fill); mid.append(bar);
+        row.append(mid);
+        const pips = document.createElement("div"); pips.className = "ins-pips"; pips.textContent = "●".repeat(r.confidence) + "○".repeat(3 - r.confidence); pips.title = "how much you've done with them — not a prediction"; row.append(pips);
+        body.append(row);
+      }
+      const conc = concentration(replyLog.sent);
+      if (conc) { const n = document.createElement("div"); n.className = "ins-nudge"; n.textContent = `You've sent ${Math.round(conc.pct * 100)}% of recent replies to @${conc.handle}. Mixing in other accounts keeps you from reading as a single-target bot.`; body.append(n); }
+      if (learning.length) { const more = document.createElement("div"); more.className = "ins-more"; more.textContent = `+${learning.length} still learning`; body.append(more); }
+      const foot = document.createElement("div"); foot.className = "ins-foot";
+      foot.textContent = "Ranked by where you invest your replies; ✓ means it's backed by the real likes/replies those replies earned. Replying to someone doesn't make them engage back — this mirrors your effort and its measured payoff.";
+      body.append(foot);
+    }
+    wrap.append(body);
+  }
+  d.append(wrap);
+}
+
+function relBadge(rel: Rel): { text: string; cls: string } | null {
+  if (rel === "mutual") return { text: "↔ two-way", cls: "ins-rel-mut" };
+  if (rel === "fan") return { text: "shows up for you", cls: "ins-rel-fan" };
+  return null; // one-way-you / acquaintance — no badge on the supporters list
+}
+/** "Who shows up for you" — accounts that reply to / mention you (from your notifications),
+ *  with a mutual/fan label (fused with "who you show up with") + an anti-pod ring guard.
+ *  Honest by construction: a sample not a ledger, draft-only (tap to their profile), no
+ *  like-for-like nudging. */
+function renderSupportersPanel(d: HTMLElement): void {
+  const now = Date.now();
+  const wrap = document.createElement("div"); wrap.className = "insight rel-body";
+  {
+    const sup = aggregateSupporters(inbound, now, xSurfaceRisk);
+    const { ranked, learning, totalScored } = rankSupporters(sup);
+    const rel = fuseMutual({ accounts: inboundOwner && inboundOwner === replyLog.ownerHandle ? authorSignals(now) : {}, muInvest: 0 }, sup); // fuse with who YOU show up with
+    const body = document.createElement("div"); body.className = "ins-body";
+    if (totalScored < SUP_GLOBAL_THIN) {
+      const s = document.createElement("div"); s.className = "ins-learn";
+      s.textContent = `Still learning who shows up for you — ${totalScored}/${SUP_GLOBAL_THIN} replies & mentions seen. Open your notifications a few times and I'll map them.`;
+      body.append(s);
+    } else {
+      const truncated = inbound.length >= SUPPORTERS_MAX;
+      const arrow = (t: ReturnType<typeof supCadence>) => (t === "up" ? "↑" : t === "down" ? "↓" : t === "flat" ? "→" : "");
+      for (const r of ranked) {
+        const row = document.createElement("div"); row.className = "ins-row";
+        const av = avatarChip(r.handle, r.avatar); av.style.cursor = "pointer"; av.title = `Open @${r.handle}`;
+        av.onclick = () => window.open(`https://x.com/${r.handle}`, "_blank", "noopener");
+        row.append(av);
+        const mid = document.createElement("div"); mid.className = "ins-mid";
+        const top = document.createElement("div"); top.className = "ins-top";
+        const h = document.createElement("a") as HTMLAnchorElement; h.className = "ins-h"; h.textContent = "@" + r.handle; h.href = `https://x.com/${r.handle}`; h.target = "_blank"; h.rel = "noopener"; h.style.textDecoration = "none";
+        top.append(h);
+        const tr = arrow(supCadence(inbound, r.handle, now, truncated));
+        if (tr) { const a = document.createElement("span"); a.className = "ins-ar"; a.textContent = tr; a.title = "how often they've engaged you lately"; top.append(a); }
+        const rb = relBadge(rel[r.handle]?.rel ?? "acquaintance");
+        if (rb) { const b = document.createElement("span"); b.className = `ins-rel ${rb.cls}`; b.textContent = rb.text; top.append(b); }
+        if (r.thin) { const b = document.createElement("span"); b.className = "ins-thin"; b.textContent = "thin"; top.append(b); }
+        mid.append(top);
+        const meta = document.createElement("div"); meta.className = "ins-meta";
+        const days = Math.max(0, Math.round((now - r.lastAt) / (24 * HOUR_MS)));
+        const bits: string[] = [];
+        bits.push(`${r.activeDays} days`);
+        if (r.replies) bits.push(`replied ${r.replies}×`);
+        if (r.mentions) bits.push(`mentioned ${r.mentions}×`);
+        bits.push(`last ${days}d`);
+        if (r.followers) bits.push(`${fmtCount(r.followers)} followers`);
+        meta.textContent = bits.join(" · ");
+        meta.title = "Replies and mentions observed on this device" + (r.followers ? "; their follower count when seen — not a reach estimate." : ".");
+        mid.append(meta);
+        row.append(mid);
+        const pips = document.createElement("div"); pips.className = "ins-pips"; pips.textContent = "●".repeat(r.confidence) + "○".repeat(3 - r.confidence); pips.title = "how much they've shown up — not a prediction"; row.append(pips);
+        body.append(row);
+      }
+      // Local diversity cue, independent of any X policy.
+      const ring = reciprocalConcentration(inbound, replyLog.sent.filter((s) => s.author && isConfirmedReply(s)).map((s) => s.author as string), now);
+      if (ring) { const n = document.createElement("div"); n.className = "ins-nudge"; n.textContent = `${Math.round(ring.pct * 100)}% of your last eight replies went to people who contacted you recently. Goobi paused the general visitor boost. Repeat comments on different originals still count at reduced weight.`; body.append(n); }
+      if (learning.length) { const more = document.createElement("div"); more.className = "ins-more"; more.textContent = `+${learning.length} still warming up`; body.append(more); }
+      const foot = document.createElement("div"); foot.className = "ins-foot";
+      foot.textContent = "Ranked by recent days with replies or mentions. Likes and follower counts don’t add points. This is a sample of activity Goobi saw.";
+      body.append(foot);
+    }
+    wrap.append(body);
+  }
+  d.append(wrap);
+}
+
+/** Secondary relationship analytics. The actionable reply/mention queue graduated to the primary
+ *  Comments workspace; this compact accordion now contains only Circle and Supporters context. */
+function renderRelationshipTabs(d: HTMLElement): void {
+  const now = Date.now();
+  const invAgg = aggregateAccounts(replyLog.sent, now);
+  const invRanked = rankAccounts(invAgg).ranked.length;
+  const invLearning = invAgg.attributed < GLOBAL_THIN;
+  let supScored = 0; const supHandles = new Set<string>();
+  for (const e of inbound) if (e.kind === "reply" || e.kind === "mention") { supScored++; supHandles.add(e.handle); }
+  const supLearning = supScored < SUP_GLOBAL_THIN;
+
+  // Relationships matter, but they are supporting context for the reply queue. One
+  // quiet summary replaces the permanently visible three-tab analytics layer.
+  const summary = document.createElement("button"); summary.className = "rel-summary";
+  summary.setAttribute("aria-expanded", String(relationshipsOpen));
+  const summaryTitle = document.createElement("span"); summaryTitle.className = "rel-summary-title"; summaryTitle.textContent = relationshipsOpen ? "‹ Back to replies" : "Relationships";
+  const facts = document.createElement("span"); facts.className = "rel-summary-facts";
+  const factBits = [!invLearning ? `${invRanked} in your circle` : "", !supLearning ? `${supHandles.size} supporters` : ""].filter(Boolean);
+  facts.textContent = relationshipsOpen ? "Circle and supporters" : (factBits.join(" · ") || "Insights appear as you reply");
+  const caret = document.createElement("span"); caret.className = "rel-summary-caret"; caret.textContent = relationshipsOpen ? "▾" : "▸";
+  summary.append(summaryTitle, facts, caret);
+  summary.onclick = () => { relationshipsOpen = !relationshipsOpen; renderDock(); };
+  d.append(summary);
+  if (!relationshipsOpen) return;
+
+  const tabs = document.createElement("div"); tabs.className = "rel-tabs"; tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Relationships");
+  const mkTab = (id: Exclude<RelTab, null>, label: string, tip: string, badge: string | null, amber: boolean) => {
+    const on = relTab === id;
+    const b = document.createElement("button"); b.className = "rel-tab" + (on ? " on" : "");
+    b.title = tip; b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(on)); b.setAttribute("aria-expanded", String(on));
+    const t = document.createElement("span"); t.textContent = label; b.append(t);
+    if (badge) { const bd = document.createElement("span"); bd.className = "rel-badge" + (amber ? " amber" : ""); bd.textContent = badge; b.append(bd); }
+    b.onclick = () => { relTab = on ? null : id; renderDock(); };
+    return b;
+  };
+  tabs.append(mkTab("invest", "Your circle", "Who you show up with — the accounts your replies invest in, upgraded to measured (✓) as outcomes settle.", invLearning ? null : String(invRanked), false));
+  tabs.append(mkTab("supporters", "Supporters", "Who shows up for you — accounts that reply to / mention you (from your notifications).", supLearning ? null : String(supHandles.size), false));
+  d.append(tabs);
+
+  if (relTab === "invest") renderInsightPanel(d);
+  else if (relTab === "supporters") renderSupportersPanel(d);
+}
+
+let apiAlive: boolean | undefined; // session cache: undefined = unknown, true = verified working, false = shape looks dead
+/** Tell a genuinely quiet niche apart from a DEAD integration (key on the wrong provider, a
+ *  renamed param, or a bumped endpoint version — all of which return HTTP 200 + an empty body
+ *  that parses to []). One cheap known-good search that MUST return results if the API is healthy. */
+async function verifyApiAlive(): Promise<boolean> {
+  if (apiAlive !== undefined) return apiAlive;
+  const res = await send<{ ok?: boolean; data?: unknown; error?: string }>({ type: "TWTTR_GET", path: "search-v3", query: { type: "Latest", count: "5", query: "the" }, intent: true });
+  if (res?.error) return true; // a config/budget error is a different, already-surfaced failure — not a dead shape
+  apiAlive = !!res?.ok && parseTimelineTweets(res.data).length > 0;
+  return apiAlive;
+}
+
+async function generateIdeas() {
+  if (ideasLoading) return;
+  const niche = xNiche.trim();
+  if (!niche) { toast("Set your niche in the Goobi panel so it knows your space."); return; }
+  ideasLoading = true; ideasError = undefined; renderDock();
+  goobiDrafting = true; refreshGoobi(); // Goobi thinks while Claude writes ideas
+  try {
+    // Latest (not Top): Top returns all-time bangers that are often months old and undated, which
+    // the recency window drops — Latest gives RECENT posts and pickBest's breakout score + floor
+    // surfaces the ones over-performing right now. Operators drop replies/retweets/giveaways server-side.
+    const runSearch = (q: string) => send<{ ok?: boolean; status?: number; data?: unknown; error?: string }>({
+      type: "TWTTR_GET", path: "search-v3", query: { type: "Latest", count: "40", query: q }, intent: true,
+    });
+    const search = await runSearch(nicheSearchQuery(niche, "lang:en -filter:replies -filter:nativeretweets -filter:retweets -giveaway"));
+    if (search?.error === "no-twttr-config") { ideasError = "Add your RapidAPI key in the Goobi panel to gather niche posts."; return; }
+    if (search?.error?.startsWith("budget-")) { ideasError = "The local/provider X-data safety budget is nearly used — ideas are paused. Check RapidAPI for the billing-cycle reset."; return; }
+    if (!search?.ok) { ideasError = `Couldn't pull niche posts${search?.status ? ` (HTTP ${search.status})` : ""}. Try again.`; return; }
+    const parsed = parseTimelineTweets(search.data);
+    setRateTable(calibrateRates(parsed)); // tune the size-tiered baseline to THIS niche from the posts just fetched (free — no new API call; sparse tiers keep the published default)
+    let winners = pickBest(parsed, 10);
+    if (parsed.length < 15 || !winners.length) { // thin pool → one BROADER retry: the single strongest topic, raw (also dodges any provider quirk with OR/parens)
+      const raw2 = await runSearch((nicheTopics(niche)[0] ?? niche).slice(0, 90));
+      if (raw2?.ok) { const w2 = pickBest(parseTimelineTweets(raw2.data), 10); if (w2.length > winners.length) winners = w2; }
+    }
+    if (!winners.length) { ideasError = (await verifyApiAlive()) ? "Didn't find enough strong posts in your niche. Use fewer, broader keywords in your niche setting (e.g. \"AI, SaaS, founders\") — the words before the \";\" drive the search." : "The X-data API returned nothing usable — your RapidAPI key may not be subscribed to the right provider (twitter241). Check your subscription in the popup."; return; }
+    const ownPosts = await getOwnPosts(); // cheap (cached ~24h, [] if no handle) — voice anchor + de-dupe
+    const resp = await send<{ ideas?: { text: string; source: string; pattern: string; why: string; critique: string; hookStrength: number; grade?: IdeaGrade }[]; error?: string }>({
+      type: "POST_IDEAS",
+      posts: winners.map((t) => ({ author: t.author, text: t.text, likes: t.likes, reposts: t.reposts, followers: t.followers, shape: t.shape })),
+      ownPosts,
+      followers: myFollowers || undefined,
+      shapeLine: (measuredIdeaShapeLine() ?? measuredShapeLine())?.line,
+    });
+    if (resp?.error === "no-key") { ideasError = "Add your Anthropic key in the Goobi panel to write post ideas."; return; }
+    if (!resp || resp.error || !resp.ideas?.length) { ideasError = resp?.error ? `Couldn't write ideas: ${friendlyErr(resp.error)}` : "Couldn't write ideas — try again."; return; }
+    // Attach the REAL source post (already in `winners`) by matching the handle the model cited, and
+    // anchor the honest virality band to that source's measured RANK in the pool.
+    const now = Date.now();
+    const norm = (s: string) => s.toLowerCase().replace(/[@\s]/g, "").replace(/[.,!?]+$/, "");
+    const fresh: IdeaRecord[] = resp.ideas.map((d) => {
+      const handle = (d.source || "").trim();
+      let w: IdeaWinner | undefined; let rank = -1;
+      if (handle) {
+        // Exact + normalized-exact only — a loose prefix match could attach the WRONG proof post
+        // ("sam" → @sammylens) and inflate the band. A non-match correctly falls to no-source → Niche.
+        w = winners.find((x) => x.author.toLowerCase() === handle.toLowerCase())
+          ?? winners.find((x) => norm(x.author) === norm(handle));
+        if (w) rank = winners.indexOf(w);
+      }
+      const anchor = rank >= 0 ? 1 - rank / Math.max(1, winners.length - 1) : 0; // #1 winner → 1.0
+      const sourceStrong = w && (w.followers ?? 0) > 0 ? isBreakout(w) : undefined; // real over-performer vs its size, not just rank #1
+      const { band, sort, basis } = bandFor(anchor, d.hookStrength ?? 0, !!w, winners.length, sourceStrong); // poolSize → thin-pool haircut; sourceStrong → Strong needs a real breakout
+      return { id: newIdeaId(), text: d.text, source: d.source, pattern: d.pattern, why: d.why,
+        band, basis, sortScore: sort, grade: d.grade,
+        shape: classifyShape(d.text),
+        src: w ? { handle: w.author, id: w.id, text: w.text, likes: w.likes, reposts: w.reposts, views: w.views } : undefined,
+        origin: "generated", status: "working", createdAt: now, lastEditedAt: now };
+    });
+    // Drop a fresh idea that duplicates one of YOUR recent posts, an earlier sibling, OR a working idea
+    // already in the queue (cross-batch dedup).
+    const ownTok = ownPosts.map((p) => ideaTokens(p.text));
+    const keptTok: Set<string>[] = ideaQueue.filter((r) => r.status === "working").map((r) => ideaTokens(r.text));
+    const deduped = fresh.filter((rec) => {
+      if (rec.src && copyLeak(rec.text, rec.src.text) >= COPY_LEAK) return false; // lifted the source's content, not its pattern
+      const tk = ideaTokens(rec.text);
+      if (ownTok.some((o) => jaccard(tk, o) >= TOO_SIMILAR)) return false;
+      if (keptTok.some((k) => jaccard(tk, k) >= TOO_SIMILAR)) return false;
+      keptTok.push(tk); return true;
+    });
+    ideaQueue = [...(deduped.length ? deduped : fresh), ...ideaQueue]; // newest batch on top (keep all if de-dupe nuked everything)
+    persistIdeas();
+  } finally {
+    ideasLoading = false; goobiDrafting = false; refreshGoobi(); renderDock();
+  }
+}
+
+const BAND_COLOR: Record<Band, string> = { "Strong": "#6fcf7f", "Solid": "#e0a45c", "Niche": "#c9b79a", "Long shot": "#8c7d68" };
+/** Render view for an idea's honest virality band. New records carry band/basis; old persisted
+ *  records (pre-band) fall back from the legacy 0-100 virality. */
+function ideaBandView(idea: IdeaRecord): { band: Band; color: string; basis: string } {
+  let band = idea.band;
+  if (!band) { const v = idea.virality ?? 50; band = v >= 70 ? "Strong" : v >= 45 ? "Solid" : "Niche"; }
+  return { band, color: BAND_COLOR[band], basis: idea.basis || "Goobi's read on how far this could go." };
+}
+function togglePin(rec: IdeaRecord): void { rec.pinned = !rec.pinned; rec.lastEditedAt = Date.now(); persistIdeas(); renderDock(); }
+function deleteIdea(rec: IdeaRecord): void {
+  ideaQueue = ideaQueue.filter((i) => i.id !== rec.id);
+  expandedIdeas.delete(rec.id); expandedSources.delete(rec.id); ideaUndo.delete(rec.id);
+  persistIdeas(); renderDock();
+}
+function markPosted(rec: IdeaRecord, posted: boolean): void {
+  rec.status = posted ? "posted" : "working";
+  rec.postedAt = posted ? Date.now() : undefined;
+  if (posted) clearReminderFields(rec); // a shipped draft's reminder is served (chip + badge clear)
+  if (!posted) rec.publication = undefined;
+  if (posted) reconcileIdeasWithOwnPosts();
+  if (posted) goobiReact("cheer", "Posted! 🎉", "saved to your history", 3200);
+  persistIdeas(); renderDock();
+}
+/** Consecutive days you've shipped a post (today or yesterday anchored), like the reply streak. */
+function postedStreak(): number {
+  const days = new Set(ideaQueue.filter((i) => i.status === "posted" && i.postedAt).map((i) => dayKey(i.postedAt!)));
+  if (!days.size) return 0;
+  let s = 0;
+  for (let i = days.has(dayKey(Date.now())) ? 0 : 1; ; i++) { if (days.has(dayKey(Date.now() - i * DAY_MS))) s++; else break; }
+  return s;
+}
+/** Working drafts, pinned-first then newest then strongest. */
+function workingIdeas(): IdeaRecord[] {
+  const tierRank = (i: IdeaRecord) => TIER_UI[i.grade?.tier ?? ""]?.rank ?? 1; // ungraded sorts with "ok"
+  return ideaQueue.filter((i) => i.status === "working")
+    .sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || tierRank(a) - tierRank(b) || b.createdAt - a.createdAt || (b.sortScore ?? 0) - (a.sortScore ?? 0));
+}
+function postedIdeas(): IdeaRecord[] { return ideaQueue.filter((i) => i.status === "posted").sort((a, b) => (b.postedAt ?? 0) - (a.postedAt ?? 0)); }
+
+/* ---------- draft-and-remind: schedule a nudge to ship a draft (never a post) ----------
+ * The pure math lives in lib/schedule.ts. Here: set/clear on the record (persisted via the
+ * existing X_IDEAS_KEY), a 30s due-watcher that toasts ONCE per schedule and highlights the
+ * card, and the picker UI. The service worker mirrors the due count on the toolbar badge.
+ * Clicking through uses the EXISTING ship path (Open in X ↗) — user-clicked only. */
+
+/** Minutes since the user's last own original (same read the momentum strip uses). */
+function minsSinceLastOwnPost(): number | undefined {
+  const lastPost = ideaQueue.reduce((mx, i) => (i.postedAt && i.postedAt > mx ? i.postedAt : mx), 0);
+  return lastPost ? (Date.now() - lastPost) / 60000 : undefined;
+}
+
+function setReminder(rec: IdeaRecord, at: number): void {
+  rec.remindAt = at; rec.remindedAt = undefined; rec.lastEditedAt = Date.now();
+  remindPickerOpen.delete(rec.id);
+  persistIdeas(); renderDock();
+  toast(`⏰ Reminder set for ${formatSlot(at, Date.now())}. Goobi will highlight the draft and badge the toolbar — posting stays your click.`);
+}
+
+/** The reminder has served its purpose (shipped / opened / cleared) — stop chipping + badging. */
+function clearReminderFields(rec: IdeaRecord): boolean {
+  if (rec.remindAt == null && rec.remindedAt == null) return false;
+  rec.remindAt = undefined; rec.remindedAt = undefined;
+  return true;
+}
+
+/** Fire due reminders: the card highlight is ambient (render), the toast fires ONCE per
+ *  schedule (remindedAt gates it, persisted so another tab won't re-toast). Draft-only:
+ *  nothing opens and nothing posts — the user clicks through from the Ideas tab. */
+function checkDueReminders(): void {
+  if (invalidated) return;
+  const now = Date.now();
+  let fired = false;
+  for (const rec of ideaQueue) {
+    if (rec.status !== "working" || rec.remindAt == null || rec.remindAt > now || rec.remindedAt != null) continue;
+    rec.remindedAt = now; fired = true;
+    toast(reminderToastLine(rec.text, minsSinceLastOwnPost())); // soft spacing note when relevant
+  }
+  if (fired) { persistIdeas(); if (!dockInputFocused()) renderDock(); }
+}
+
+/** Rewrite ONE idea per a steer, in place — a single scoped Claude call, with one-level undo. */
+async function rewriteIdea(rec: IdeaRecord, steer: string): Promise<void> {
+  if (ideaBusy.has(rec.id) || !steer.trim()) return;
+  ideaBusy.add(rec.id); goobiDrafting = true; refreshGoobi(); renderDock();
+  const prior = rec.text;
+  try {
+    const resp = await send<{ text?: string; error?: string }>({ type: "POST_IDEA_REWRITE", text: prior, steer: steer.trim(), source: rec.src?.text, pattern: rec.pattern });
+    // Do not overwrite edits, a removed draft, or a post marked as shipped while waiting.
+    if (!ideaQueue.includes(rec) || rec.text !== prior || rec.status !== "working") return;
+    if (resp?.text?.trim()) { ideaUndo.set(rec.id, prior); rec.text = resp.text.trim(); rec.grade = undefined; rec.lastEditedAt = Date.now(); persistIdeas(); }
+    else toast(resp?.error === "no-key" ? "Add your Anthropic key to rewrite ideas." : `Rewrite failed: ${friendlyErr(resp?.error || "bad-output")}. Your draft is unchanged.`);
+  } catch {
+    toast("Rewrite could not finish. Your draft is unchanged. Try again.");
+  } finally {
+    ideaBusy.delete(rec.id); goobiDrafting = false; refreshGoobi(); renderDock();
+  }
+}
+
+/** The quick-shape row: steer chips + a free nudge + undo. */
+function steerRow(rec: IdeaRecord): HTMLElement {
+  const wrap = document.createElement("div"); wrap.className = "idea-steer";
+  if (ideaBusy.has(rec.id)) { const b = document.createElement("div"); b.className = "idea-steerbusy"; b.textContent = "✨ Goobi's rewriting this one…"; wrap.append(b); return wrap; }
+  const CHIPS: [string, string][] = [["Punchier", "punchier, sharper opening without exaggerating"], ["Shorter", "shorter and tighter while preserving the point"], ["More concrete", "Make the point more concrete using only details already supplied. Never invent a number, result, or personal experience."], ["More me", "more in my own voice, less generic"]];
+  for (const [label, steer] of CHIPS) { const b = document.createElement("button"); b.className = "idea-chip"; b.textContent = label; b.onclick = () => void rewriteIdea(rec, steer); wrap.append(b); }
+  if (ideaUndo.has(rec.id)) { const u = document.createElement("button"); u.className = "idea-chip idea-undo"; u.textContent = "↶ Undo"; u.title = "Revert the last rewrite"; u.onclick = () => { const p = ideaUndo.get(rec.id); if (p != null) { rec.text = p; ideaUndo.delete(rec.id); rec.lastEditedAt = Date.now(); persistIdeas(); renderDock(); } }; wrap.append(u); }
+  const inp = document.createElement("input"); inp.className = "idea-steerin"; inp.type = "text"; inp.placeholder = "or nudge it…";
+  inp.onkeydown = (e) => { if (e.key === "Enter" && inp.value.trim()) { e.preventDefault(); void rewriteIdea(rec, inp.value); } };
+  wrap.append(inp);
+  return wrap;
+}
+
+/** yyyy-MM-ddTHH:mm in LOCAL time, for the datetime-local custom picker. */
+function dtLocalValue(ts: number): string {
+  const d = new Date(ts); const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** Draft-and-remind row: pick a suggested spaced slot (✦ = prior, not a measured best
+ *  time) or a custom time. A reminder only highlights + badges — it never posts,
+ *  never auto-opens anything. */
+function remindRow(rec: IdeaRecord): HTMLElement {
+  const wrap = document.createElement("div"); wrap.className = "idea-remind";
+  const rs = reminderState(rec, Date.now());
+  if (!remindPickerOpen.has(rec.id)) {
+    if (rs === "none") {
+      const b = document.createElement("button"); b.className = "idea-pin"; b.textContent = "⏰ Remind me";
+      b.title = "Schedule a nudge to ship this draft. Goobi highlights it in the dock and badges the toolbar — it never auto-posts.";
+      b.onclick = () => { remindPickerOpen.add(rec.id); renderDock(); };
+      wrap.append(b);
+    } else {
+      const lbl = document.createElement("span"); lbl.className = "idea-remind-chip" + (rs === "overdue" ? " overdue" : "");
+      lbl.textContent = rs === "scheduled" ? `⏰ Reminder ${formatSlot(rec.remindAt!, Date.now())}` : rs === "due" ? "⏰ Reminder due now" : `⏰ Reminder overdue (${formatSlot(rec.remindAt!, Date.now())})`;
+      const change = document.createElement("button"); change.className = "idea-pin"; change.textContent = "Change";
+      change.onclick = () => { remindPickerOpen.add(rec.id); renderDock(); };
+      const clr = document.createElement("button"); clr.className = "idea-pin"; clr.textContent = "Clear";
+      clr.title = "Drop the reminder — the draft itself stays put.";
+      clr.onclick = () => { if (clearReminderFields(rec)) { rec.lastEditedAt = Date.now(); persistIdeas(); renderDock(); } };
+      wrap.append(lbl, change, clr);
+    }
+    return wrap;
+  }
+  // Picker open: suggested slots (spacing-aware, all priors) + a custom time.
+  const slots = nextShipSlots({ now: Date.now(), minsSinceLastOwnPost: minsSinceLastOwnPost(), queue: ideaQueue, excludeId: rec.id });
+  for (const s of slots) {
+    const b = document.createElement("button"); b.className = "idea-chip"; b.textContent = `✦ ${s.label}`; b.title = s.note;
+    b.onclick = () => setReminder(rec, s.at);
+    wrap.append(b);
+  }
+  const dt = document.createElement("input"); dt.className = "idea-remind-dt"; dt.type = "datetime-local";
+  dt.min = dtLocalValue(Date.now()); dt.setAttribute("aria-label", "Custom reminder time");
+  const set = document.createElement("button"); set.className = "idea-chip"; set.textContent = "Set";
+  set.onclick = () => {
+    const at = dt.value ? new Date(dt.value).getTime() : NaN;
+    if (!Number.isFinite(at) || at <= Date.now()) { toast("Pick a future time for the reminder."); return; }
+    setReminder(rec, at);
+  };
+  const cancel = document.createElement("button"); cancel.className = "idea-pin"; cancel.textContent = "Cancel";
+  cancel.onclick = () => { remindPickerOpen.delete(rec.id); renderDock(); };
+  wrap.append(dt, set, cancel);
+  const note = document.createElement("div"); note.className = "idea-remind-note";
+  note.textContent = "✦ = a prior (common posting windows + ~3h spacing between originals), not a measured best time. The reminder highlights this draft and badges the toolbar — posting stays your click.";
+  wrap.append(note);
+  return wrap;
+}
+
+/** Source proof shown inside the card's single "Why this suggestion" disclosure. */
+function sourceBlock(idea: IdeaRecord): HTMLElement {
+  const wrap = document.createElement("div");
+  if (!idea.src) {
+    const s = document.createElement("div"); s.className = "idea-src";
+    s.textContent = idea.origin === "seed" ? `Built from your rough idea${idea.pattern ? ` · ${idea.pattern}` : ""}` : `↺ Pattern borrowed from your niche${idea.pattern ? ` · ${idea.pattern}` : ""}`;
+    wrap.append(s); return wrap;
+  }
+  const s = document.createElement("div"); s.className = "idea-src"; s.textContent = `Source pattern · @${idea.src.handle}${idea.pattern ? ` · ${idea.pattern}` : ""}`; wrap.append(s);
+  const q = document.createElement("div"); q.className = "idea-quote";
+  const qt = document.createElement("div"); qt.className = "idea-qtext"; qt.textContent = idea.src.text; q.append(qt);
+  const f = document.createElement("div"); f.className = "idea-qfoot";
+  const eng = document.createElement("span"); eng.textContent = `❤ ${fmtCount(idea.src.likes) || 0} · 🔁 ${fmtCount(idea.src.reposts) || 0}${idea.src.views != null ? ` · 👁 ${fmtCount(idea.src.views)}` : ""}`;
+  const link = document.createElement("a"); link.className = "idea-qlink"; link.textContent = "View source ↗";
+  link.href = `https://x.com/${idea.src.handle}/status/${idea.src.id}`; link.target = "_blank"; link.rel = "noopener";
+  f.append(eng, link); q.append(f); wrap.append(q);
+  return wrap;
+}
+
+const firstLine = (s: string): string => s.split("\n").map((l) => l.trim()).find(Boolean) || s;
+
+const TIER_UI: Record<string, { icon: string; color: string; label: string; rank: number }> = {
+  strong: { icon: "✓", color: "#6fcf7f", label: "strong", rank: 0 },
+  ok:     { icon: "~", color: "#a89a85", label: "ok",     rank: 1 },
+  weak:   { icon: "!", color: "#e89a3c", label: "weak",   rank: 2 },
+};
+
+function publicationMetrics(p: IdeaPublication): string {
+  const bits: string[] = [];
+  if (p.views != null) bits.push(`${fmtCount(p.views)} views`);
+  if (p.likes != null) bits.push(`${fmtCount(p.likes)} likes`);
+  if (p.replies != null) bits.push(`${fmtCount(p.replies)} replies`);
+  if (p.reposts != null) bits.push(`${fmtCount(p.reposts)} reposts`);
+  return bits.join(" · ");
+}
+
+/** A scannable idea ROW: virality rail + one-line hook + source meta + one-tap ↗. Click the
+ *  row to expand IN PLACE into the editor (draft hero + why + steer + source + actions). */
+function ideaCard(idea: IdeaRecord, opts?: { shipped?: boolean }): HTMLElement {
+  const shipped = !!opts?.shipped;
+  const open = expandedIdeas.has(idea.id);
+  const vv = ideaBandView(idea);
+  const rs = shipped ? "none" : reminderState(idea, Date.now()); // draft-and-remind chip/highlight state
+  const c = document.createElement("div"); c.className = "idea";
+  if (open) c.classList.add("open");
+  if (idea.pinned && !shipped) c.classList.add("kept");
+  if (shipped) c.classList.add("shipped");
+  if (ideaBusy.has(idea.id)) c.classList.add("busy");
+  if (rs === "due" || rs === "overdue") c.classList.add("remind-due"); // due reminder → the card glows amber
+  // Click the collapsed row (or the hook when open) to toggle — single-open.
+  const toggle = () => { const was = expandedIdeas.has(idea.id); expandedIdeas.clear(); if (!was) expandedIdeas.add(idea.id); renderDock(); };
+  c.onclick = toggle;
+
+  // Main column — a readable preview and one human quality line.
+  const main = document.createElement("div"); main.className = "idea-main"; main.setAttribute("role", "button"); main.tabIndex = 0; main.setAttribute("aria-expanded", String(open));
+  main.setAttribute("aria-label", `${open ? "Collapse" : "Edit"} post idea: ${firstLine(idea.text)}`);
+  main.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); e.stopPropagation(); toggle(); } };
+  const hook = document.createElement("div"); hook.className = "idea-hook"; hook.textContent = idea.text; main.append(hook);
+  const meta = document.createElement("div"); meta.className = "idea-meta";
+  if (shipped && idea.publication) {
+    const metrics = publicationMetrics(idea.publication);
+    meta.textContent = `✓ Matched on X${metrics ? ` · ${metrics}` : " · measurement pending"}`;
+    meta.title = "Exact text match to your real post from RapidAPI — these measured results can safely improve future ideas.";
+  } else if (shipped) {
+    meta.textContent = "Posted manually · waiting for an exact X match";
+    meta.title = "Goobi only attributes a result when one real post uniquely matches this text. Edited or ambiguous posts stay unclaimed.";
+  } else if (idea.grade) {
+    const t = TIER_UI[idea.grade.tier] ?? TIER_UI.ok;
+    const chip = document.createElement("b"); chip.textContent = `${t.icon} ${t.label === "ok" ? "Worth editing" : t.label === "strong" ? "Strong draft" : "Needs a personal detail"}`; chip.style.color = t.color;
+    chip.title = `Quality: how much this reads as uniquely YOU (vs generic niche filler). Graded by the same judge that drives the auto-rewrite. Separate from the virality band (that's the source post's reach).`;
+    meta.append(chip);
+    if (idea.grade.callout) { const co = document.createElement("span"); co.textContent = " · " + idea.grade.callout; co.title = idea.grade.callout + (idea.grade.lever ? ` — aimed at a ${idea.grade.lever}` : ""); meta.append(co); }
+  } else {
+    meta.textContent = idea.origin === "seed" ? "Your draft · built from your rough idea" : idea.src ? `Suggested from a pattern working in your niche` : "Niche suggestion · ready for your edit";
+  }
+  if (rs !== "none") { // the reminder chip rides the meta line (due/overdue escalate the color)
+    const chip = document.createElement("b"); chip.className = "idea-remind-chip" + (rs === "overdue" ? " overdue" : "");
+    chip.textContent = rs === "scheduled" ? `⏰ ${formatSlot(idea.remindAt!, Date.now())}` : rs === "due" ? "⏰ due now" : `⏰ overdue (${formatSlot(idea.remindAt!, Date.now())})`;
+    chip.title = "Your ship reminder for this draft. Goobi highlights it and counts it on the toolbar badge — opening the composer is always your click.";
+    if (meta.firstChild) meta.insertBefore(document.createTextNode(" · "), meta.firstChild);
+    meta.insertBefore(chip, meta.firstChild);
+  }
+  main.append(meta); c.append(main);
+
+  // One clear collapsed action: edit. Publishing stays inside the editor.
+  const rowact = document.createElement("div"); rowact.className = "idea-rowact";
+  const edit = document.createElement("button"); edit.className = "idea-edit"; edit.textContent = open ? "Close" : "Edit"; edit.setAttribute("aria-expanded", String(open));
+  edit.onclick = (e) => { e.stopPropagation(); toggle(); };
+  rowact.append(edit); c.append(rowact);
+
+  // Expandable body — the editor.
+  const body = document.createElement("div"); body.className = "idea-body";
+  body.onclick = (e) => e.stopPropagation(); // editing must never collapse the card
+  const draftLabel = document.createElement("label"); draftLabel.className = "idea-draft-label"; draftLabel.textContent = "Draft";
+  const ta = document.createElement("textarea"); ta.className = "idea-ta"; ta.value = idea.text; ta.setAttribute("aria-label", "Editable post draft");
+  ta.rows = Math.min(10, Math.max(3, idea.text.split("\n").length + Math.ceil(idea.text.length / 42)));
+  const autosize = () => { ta.style.height = "auto"; ta.style.height = ta.scrollHeight + "px"; };
+  ta.oninput = () => { idea.text = ta.value; hook.textContent = ta.value; autosize(); };
+  ta.onchange = () => { idea.lastEditedAt = Date.now(); persistIdeas(); };
+  body.append(draftLabel, ta);
+  if (open) requestAnimationFrame(autosize); // size to content once it's visible
+  if (idea.grade?.callout) { const qn = document.createElement("div"); qn.className = "idea-quality"; qn.textContent = idea.grade.tier === "strong" ? `Strong: ${idea.grade.callout}` : idea.grade.callout; body.append(qn); }
+  if (!shipped) { body.append(steerRow(idea)); body.append(remindRow(idea)); } // quick-shape + remind-me (working drafts only)
+  if (shipped && idea.publication) {
+    const outcome = document.createElement("div"); outcome.className = "idea-outcome";
+    const link = document.createElement("a"); link.href = `https://x.com/i/status/${idea.publication.postId}`; link.target = "_blank"; link.rel = "noopener"; link.textContent = "✓ Exact post matched on X ↗";
+    const metrics = publicationMetrics(idea.publication);
+    outcome.append(link, document.createTextNode(metrics ? ` · ${metrics}` : " · X has not reported metrics yet"));
+    outcome.title = "Measured through RapidAPI. Counts refresh with your cached own-post scan; no extra API request is made for attribution.";
+    body.append(outcome);
+  }
+  const whyOpen = expandedSources.has(idea.id);
+  const whyToggle = document.createElement("button"); whyToggle.className = "idea-why-toggle"; whyToggle.textContent = `Why this suggestion ${whyOpen ? "▾" : "▸"}`; whyToggle.setAttribute("aria-expanded", String(whyOpen));
+  whyToggle.onclick = () => { whyOpen ? expandedSources.delete(idea.id) : expandedSources.add(idea.id); renderDock(); };
+  body.append(whyToggle);
+  if (whyOpen) {
+    const details = document.createElement("div"); details.className = "idea-details";
+    if (idea.why) { const w = document.createElement("div"); w.className = "idea-why"; w.textContent = idea.why; details.append(w); }
+    const band = document.createElement("div"); band.className = "idea-detail-meta"; band.textContent = `${vv.band} potential · ${vv.basis}`; details.append(band, sourceBlock(idea));
+    body.append(details);
+  }
+  const actions = document.createElement("div"); actions.className = "idea-actions";
+  const copy = document.createElement("button"); copy.className = "idea-open"; copy.textContent = "Copy draft";
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(idea.text);
+      copy.textContent = "Copied ✓";
+      setTimeout(() => (copy.textContent = "Copy draft"), 1400);
+    } catch {
+      ta.select();
+      toast("Copy the selected draft, then open X to paste and review.");
+    }
+  };
+  // Never place draft text in a URL or send it to X on the user's behalf.
+  const openBtn = document.createElement("a"); openBtn.className = "idea-copy"; openBtn.textContent = "Open X ↗";
+  openBtn.href = "https://x.com/compose/post";
+  openBtn.target = "_blank";
+  openBtn.rel = "noopener noreferrer";
+  openBtn.title = "Opens a blank post on X. Paste your draft, review it and post it yourself.";
+  openBtn.onclick = () => {
+    if (clearReminderFields(idea)) { idea.lastEditedAt = Date.now(); persistIdeas(); }
+  };
+  actions.append(copy, openBtn);
+  const quiet = document.createElement("div"); quiet.className = "idea-quiet-actions";
+  if (shipped) {
+    const back = document.createElement("button"); back.className = "idea-pin"; back.textContent = "Move to drafts"; back.title = "Move back to working drafts (didn't post it)";
+    back.onclick = () => markPosted(idea, false); quiet.append(back);
+  } else {
+    const pin = document.createElement("button"); pin.className = "idea-pin" + (idea.pinned ? " on" : ""); pin.textContent = idea.pinned ? "Pinned" : "Pin";
+    pin.title = idea.pinned ? "Kept — won't be replaced on a reroll." : "Keep this one — survives a reroll.";
+    pin.onclick = () => togglePin(idea);
+    const done = document.createElement("button"); done.className = "idea-pin"; done.textContent = "Posted"; done.title = "I posted this (e.g. via Copy) — move it to history now. Goobi will attach measured results after an exact X match.";
+    done.onclick = () => markPosted(idea, true);
+    const del = document.createElement("button"); del.className = "idea-pin idea-delete"; del.textContent = "Delete"; del.title = "Delete this draft"; del.onclick = () => deleteIdea(idea);
+    quiet.append(pin, done, del);
+  }
+  actions.append(quiet);
+  body.append(actions); c.append(body);
+  return c;
+}
+
+function stopIdeasGoobi(): void {
+  if (goobiIdeasTimer) { clearTimeout(goobiIdeasTimer); goobiIdeasTimer = undefined; }
+  goobiIdeasHandle?.destroy(); goobiIdeasHandle = null;
+}
+/** A big Goobi who dances + cycles fun moves in the ideas loading area while Claude works.
+ *  Mounted AFTER the dock is in the DOM (the canvas loop self-guards on isConnected). */
+function mountIdeasGoobi(): void {
+  stopIdeasGoobi();
+  const stage = dockRoot?.querySelector<HTMLElement>(".idea-load");
+  if (!stage) return;
+  goobiIdeasHandle = mountGoobi(stage, { cell: 4, playful: true });
+  goobiIdeasHandle.setMood("cheer");
+  const dance = () => {
+    if (!goobiIdeasHandle || !goobiIdeasHandle.el.isConnected || !ideasLoading) { stopIdeasGoobi(); return; }
+    goobiIdeasHandle.trick(); // a fresh random move (dance/spin/flip/jump…) every beat
+    goobiIdeasTimer = window.setTimeout(dance, 1150);
+  };
+  goobiIdeasTimer = window.setTimeout(dance, 350);
+}
+
+/* ---------- Target accounts: comment early on big in-reach niche accounts ---------- */
+let targetStore: TargetStore = freshStore("");
+const targetPosts = new Map<string, { id: string; text: string; context?: string; postedAt?: number; observedAt?: number; author: string; replies?: number; likes?: number; reposts?: number; quotes?: number; views?: number }>(); // fetched latest post per handle; all provider metrics feed measured momentum
+const targetSources = new Map<string, DraftSource>();
+const targetDrafts = new Map<string, string>(); // generated reply draft per handle (session)
+const targetBusy = new Set<string>();           // handles currently fetching/drafting
+let targetAdding = false;
+let targetAddMsg = "";
+const dismissedSuggestions = new Set<string>(); // session-only (resets on reload) — "× not interested"
+function persistTargets(): void { safeSet({ [CONFIG.X_TARGETS_KEY]: targetStore }); }
+
+/** The ONLY measured-on-our-data factor: how our replies to this handle have actually done.
+ *  Neutral (undefined → 1.0 in the ranker) for a new candidate — never imputed. */
+function learnedMultForHandle(handle: string, agg: ReturnType<typeof aggregateAccounts>): number | undefined {
+  const a = Object.entries(agg.accounts).find(([k]) => k.toLowerCase() === handle.toLowerCase())?.[1];
+  if (!a) return undefined;
+  if (a.score != null) return Math.min(1.15, Math.max(0.9, 0.9 + 0.25 * (a.score / (agg.muObs || 1)))); // measured (Tier-2, nOut>=4)
+  if (a.nEff > 0) return Math.min(1.03, Math.max(0.97, 0.97 + 0.06 * (a.invest - agg.muInvest)));         // invest-only — near-inert, effort not payoff
+  return undefined;
+}
+
+/** Add a suggested account to the tracked list — reuses the cached follower count (no fetch). */
+function trackSuggestion(handle: string, followers: number): void {
+  if (!myFollowers || excludeFromTargets(followers, myFollowers)) return; // re-check the gate on the cached snapshot
+  const r = addTarget(targetStore, handle, followers, "auto", Date.now());
+  if (r.error) { toast(r.error); return; }
+  targetStore = { ...r.store, handle: targetStore.handle };
+  if (!targetStore.handle) void myHandle().then((h) => { targetStore = { ...targetStore, handle: h }; persistTargets(); });
+  persistTargets(); renderDock();
+}
+
+/** "your replies here…" — reuse the learning loop so the user sees which targets actually pay off. */
+function targetStanding(handle: string, agg: ReturnType<typeof aggregateAccounts>): { text: string; cls: string } {
+  const h = handle.toLowerCase();
+  const a = Object.entries(agg.accounts).find(([k]) => k.toLowerCase() === h)?.[1];
+  if (!a || a.replies === 0) return { text: "no replies here yet", cls: "tg-muted" };
+  const back = a.backs ? ` · ↩ engaged back ×${a.backs}` : ""; // measured from your notifications (visit-dependent)
+  if (a.score != null) {
+    if (a.score > agg.muObs * 1.1) return { text: `✓ your replies here beat your average (${a.replies})${back}`, cls: "tg-good" };
+    if (a.score < agg.muObs * 0.9) return { text: `your replies here trail your average (${a.replies})${back}`, cls: "tg-muted" };
+    return { text: `your replies here are about average (${a.replies})${back}`, cls: "tg-muted" };
+  }
+  return { text: `${a.replies} ${a.replies === 1 ? "reply" : "replies"}${back} · still learning (${a.nOut}/4 measured)`, cls: "tg-muted" };
+}
+
+async function addTargetByHandle(raw: string): Promise<void> {
+  if (targetAdding) return;
+  const handle = raw.replace(/^@+/, "").trim();
+  if (!handle) return;
+  if (!myFollowers) { targetAddMsg = "Set your follower count in the Goobi panel first."; renderDock(); return; }
+  targetAdding = true; targetAddMsg = `Checking @${handle}…`; renderDock();
+  try {
+    const res = await send<{ ok?: boolean; data?: unknown; error?: string }>({ type: "TWTTR_GET", path: "user", query: { username: handle }, intent: true });
+    if (res?.error === "no-twttr-config") { targetAddMsg = "Add your RapidAPI key in the Goobi panel."; return; }
+    const u = res?.ok ? parseUser(res.data) : null;
+    if (!u || u.followers == null) { targetAddMsg = `Couldn't find @${handle}.`; return; }
+    if (excludeFromTargets(u.followers, myFollowers)) { targetAddMsg = `@${handle} (${fmtCount(u.followers)}) is too big to reach from your size — aim for accounts up to ~${bandHiFor(myFollowers)}× you.`; return; }
+    const r = addTarget(targetStore, handle, u.followers, "manual", Date.now());
+    if (r.error) { targetAddMsg = r.error; return; }
+    targetStore = { ...r.store, handle: targetStore.handle || (await myHandle()) }; // stamp the owner so the list can't bleed across accounts
+    persistTargets(); targetAddMsg = "";
+  } finally { targetAdding = false; renderDock(); }
+}
+
+/** Pin a truly massive account for direct Fresh Reach checks. This is deliberately separate from
+ * practical Targets: it accepts accounts beyond the reach band, remains owner-scoped, and never
+ * bypasses the post-level freshness, competition, risk, or contribution-quality gates. */
+async function addFreshReachWatch(raw: string): Promise<void> {
+  if (freshReachWatchAdding) return;
+  const requested = normalizeWatchHandle(raw);
+  if (!/^[a-z0-9_]{1,15}$/.test(requested)) { freshReachWatchMsg = "Enter a valid X @handle."; renderDock(); return; }
+  if (!myFollowers) { freshReachWatchMsg = "Set your follower count in the Goobi panel first."; renderDock(); return; }
+  const owner = normalizeWatchHandle(await myHandle()) || normalizeWatchHandle(getSelf());
+  if (!owner) { freshReachWatchMsg = "Set your own X handle in the Goobi panel first."; renderDock(); return; }
+  if (freshReachWatchStore.ownerHandle !== owner) freshReachWatchStore = { ownerHandle: owner, entries: [] };
+  if (freshReachWatchStore.entries.some((entry) => entry.handle === requested)) { freshReachWatchMsg = `@${requested} is already pinned.`; renderDock(); return; }
+  if (freshReachWatchStore.entries.length >= FRESH_REACH_WATCHLIST_MAX) { freshReachWatchMsg = `The Massive watchlist is capped at ${FRESH_REACH_WATCHLIST_MAX}; remove one first.`; renderDock(); return; }
+  freshReachWatchAdding = true; freshReachWatchMsg = `Checking @${requested}…`; renderDock();
+  try {
+    const res = await send<{ ok?: boolean; status?: number; data?: unknown; error?: string }>({
+      type: "TWTTR_GET", path: "user", query: { username: requested }, intent: true,
+    });
+    if (res?.error === "no-twttr-config") { freshReachWatchMsg = "Add your RapidAPI key in the Goobi panel."; return; }
+    if (res?.error?.startsWith("budget-")) { freshReachWatchMsg = "The monthly X-data budget is nearly used; try again after it resets."; return; }
+    if (!res?.ok) {
+      freshReachWatchMsg = res?.status === 401 || res?.status === 403
+        ? "This RapidAPI key is invalid or is not subscribed to twitter241. Fix the subscription, then try again."
+        : res?.status === 429 ? "The provider is rate-limiting requests. Wait a moment, then try again."
+          : `Couldn't look up @${requested}${res?.status ? ` (HTTP ${res.status})` : ""}.`;
+      return;
+    }
+    const user = parseUser(res.data);
+    const handle = normalizeWatchHandle(user?.handle || requested);
+    if (!user || !/^[a-z0-9_]{1,15}$/.test(handle) || !user.followers) { freshReachWatchMsg = `Couldn't find @${requested}.`; return; }
+    if (handle === owner) { freshReachWatchMsg = "Your own account cannot be added to the Massive watchlist."; return; }
+    if (!isMassiveFreshReachAccount(user.followers, myFollowers)) {
+      freshReachWatchMsg = `@${handle} (${fmtCount(user.followers)}) fits the practical range; add it under Targets instead.`;
+      return;
+    }
+    freshReachWatchStore.entries.push({ handle, followers: user.followers, addedAt: Date.now() });
+    freshReachWatchStore = normalizeFreshReachWatchStore(freshReachWatchStore, owner);
+    authorReach.set(handle, { followers: user.followers, following: user.following, bio: user.bio, at: Date.now() });
+    freshReachFailedAt.delete(handle);
+    persistFreshReachWatchlist(); schedulePersistReach(); freshReachWatchMsg = "";
+  } finally { freshReachWatchAdding = false; renderDock(); }
+}
+
+function removeFreshReachWatch(handle: string): void {
+  const key = normalizeWatchHandle(handle);
+  freshReachWatchStore = { ...freshReachWatchStore, entries: freshReachWatchStore.entries.filter((entry) => entry.handle !== key) };
+  persistFreshReachWatchlist(); freshReachWatchMsg = `Removed @${key} from direct scans.`; renderDock();
+}
+async function ensureFreshReachWatchOwner(): Promise<void> {
+  const owner = normalizeWatchHandle(await myHandle()) || normalizeWatchHandle(getSelf());
+  const stored = await getLocal(CONFIG.X_FRESH_REACH_WATCHLIST_KEY);
+  freshReachWatchStore = normalizeFreshReachWatchStore(stored, owner);
+  freshReachWatchMsg = "";
+  if (dockView === "targets") renderDock();
+}
+/** Reset the target list if the signed-in account changed mid-session (mirrors the learn store). */
+async function ensureTargetOwner(): Promise<void> {
+  if (invalidated) return;
+  const ownH = await myHandle();
+  if (ownH && targetStore.handle && targetStore.handle !== ownH) { targetStore = freshStore(ownH); persistTargets(); if (dockView === "targets") renderDock(); }
+}
+
+/** Pull the target's freshest ORIGINAL post (reuses the proven from:<handle> search). */
+async function findTargetPost(handle: string, ambient = false): Promise<void> {
+  if (targetBusy.has(handle)) return;
+  targetBusy.add(handle); renderDock();
+  try {
+    // Ambient polls carry intent:false so conserve mode silently pauses them (the governor's
+    // degrade ladder is the budget guard); an explicit user click stays intent:true.
+    const res = await send<TwttrGetResponse>({ type: "TWTTR_GET", path: "search-v3", query: { type: "Latest", count: "10", query: `from:${handle}` }, intent: !ambient });
+    if (res?.ok) {
+      freshReachFailedAt.delete(handle.toLowerCase());
+      const observedAt = res.cachedAt ?? Date.now();
+      const originals = parseTimelineTweets(res.data)
+        .map((post) => ({ ...post, observedAt }))
+        .filter((t) => !t.isReply && t.text && t.author?.toLowerCase() === handle.toLowerCase())
+        .sort((a, b) => (b.postedAt ?? 0) - (a.postedAt ?? 0));
+      observeOpportunityTweets(originals); // snapshot every returned original; newest may change between polls
+      const newest = originals[0];
+      targetPosts.set(handle, newest ? { id: newest.id, text: newest.text, context: newest.context, postedAt: newest.postedAt, observedAt, author: newest.author, replies: newest.replies, likes: newest.likes, reposts: newest.reposts, quotes: newest.quotes, views: newest.views } : { id: "", text: "", observedAt, author: handle });
+      if (!ambient) targetDrafts.delete(handle); // an explicit refresh invalidates the old draft; an ambient poll never touches the user's draft
+      // TTL bookkeeping on the PERSISTED target — this is what makes remounts/second tabs free
+      // (selectPollBatch skips anything polled within TARGET_POLL_TTL_MS).
+      const tg = targetStore.targets.find((t) => t.handle.toLowerCase() === handle.toLowerCase());
+      if (tg) { tg.lastPolledAt = observedAt; if (newest?.id) tg.lastFreshPostId = newest.id; persistTargets(); }
+    } else freshReachFailedAt.set(handle.toLowerCase(), Date.now());
+  } finally { targetBusy.delete(handle); renderDock(); }
+}
+
+/** The ambient target poller (spike-verified 2026-07: the provider does NOT honor batched
+ *  "from:a OR from:b" searches — one author's tweets come back — so this is the per-handle path).
+ *  selectPollBatch enforces the budget invariant: ≤POLLS_PER_OPEN per kick, 12-min per-target TTL
+ *  persisted on the target itself. Skips entirely when paused/locked/unconfigured; ambient calls
+ *  degrade to silence in conserve mode via intent:false. */
+let pollKickAt = 0;
+async function pollTargets(): Promise<void> {
+  if (paused || twttrUnconfigured || !targetStore.targets.length) return;
+  if (currentReplyPace().level === "easeoff") return; // cooling down — don't dangle fresh targets
+  if (Date.now() - pollKickAt < 60_000) return; // render-loop guard; the real gate is the per-target TTL
+  pollKickAt = Date.now();
+  for (const tg of selectPollBatch(targetStore.targets, Date.now())) {
+    if (invalidated) return;
+    const failedAt = freshReachFailedAt.get(tg.handle.toLowerCase());
+    if (failedAt && Date.now() - failedAt < FRESH_REACH_FAILURE_BACKOFF_MS) continue;
+    await findTargetPost(tg.handle, true); // sequential here; the shared governor also smooths every other caller
+  }
+}
+
+async function draftTargetReply(handle: string): Promise<void> {
+  if (!enabled || paused || invalidated || !contextOK()) return;
+  const generation = scoreGeneration;
+  const account = getSelf();
+  const current = () => generation === scoreGeneration && account === getSelf() && !invalidated && contextOK() && enabled && !paused && targetPosts.get(handle) === post;
+  const post = targetPosts.get(handle);
+  if (!post?.text || targetBusy.has(handle)) return;
+  targetBusy.add(handle); goobiDrafting = true; refreshGoobi(); renderDock();
+  try {
+    const target = targetStore.targets.find((t) => t.handle.toLowerCase() === handle.toLowerCase());
+    let opp = opps.get(post.id);
+    if (!opp) {
+      // Target cards used to bypass the content-fit scorer and all of the normal drafting context.
+      // Score once, then promote the fetched post into the shared opportunity model so drafting,
+      // reply logging, duplicate checks, and measured outcomes all see the same honest record.
+      const scored = await send<{ scores?: ScoredPost[]; error?: string }>({
+        type: "SCORE_POSTS", posts: [{ i: 0, author: post.author, text: post.text.slice(0, 400), context: post.context?.slice(0, 320) }],
+      });
+      if (!current()) return;
+      if (scored?.error === "no-key") { toast("Add your Anthropic key in the Goobi panel to score and draft replies."); return; }
+      const s = scored?.scores?.[0];
+      if (!hasCompleteXScores(scored?.scores, [0]) || !s) { toast("Couldn't score that post before drafting — try again."); return; }
+      const reason = (s.reason || "").split(/\s+/).slice(0, 6).join(" ");
+      const category = catId(s.category);
+      const products = category === "promote" && Array.isArray(s.products)
+        ? s.products.map((n) => xProducts.find((p) => p.name === n)).filter((p): p is ProductItem => !!p).slice(0, 2)
+        : undefined;
+      const freshCandidate = pickFreshReachCandidates([{
+        ...post, followers: target?.followers, isReply: false,
+      }], myFollowers, Date.now(), replyLog.authors, 1)[0];
+      const contribution = assessXContribution({ ...s, text: post.text.slice(0, 400), context: post.context?.slice(0, 320) });
+      const isFreshReach = contribution.eligible && freshReachContentEligible(s) && !!freshCandidate;
+      const targetFreshEvidence: FreshReachEvidence | undefined = isFreshReach && freshCandidate ? {
+        runId: `target.${Date.now().toString(36)}`, discoveredAt: Date.now(), observedAt: post.observedAt ?? Date.now(),
+        expiresAt: (post.postedAt ?? Date.now()) + FRESH_REACH_MAX_AGE_MS,
+        repliesObserved: post.replies!, sizeMultiple: freshCandidate.sizeMultiple,
+        accountSource: "tracked", accountPriority: 1,
+        observedOpportunity: freshCandidate.opportunity, contentFit: s.score, kind: freshCandidate.kind,
+        viewsObserved: post.views, engagementsObserved: freshCandidate.signals.engagements,
+        viewsPerMinute: freshCandidate.signals.viewsPerMinute,
+        engagementsPerMinute: freshCandidate.signals.engagementsPerMinute,
+        distributionScore: freshCandidate.signals.distributionScore,
+        openingScore: freshReachOpeningScore({ contentFit: s.score, observedOpportunity: freshCandidate.opportunity }),
+      } : undefined;
+      opp = {
+        id: post.id, author: post.author, text: post.text.slice(0, 400), context: post.context?.slice(0, 320), score: s.score,
+        reason, category, products, anchor: s.anchor, replyMove: s.replyMove, replyBrief: s.replyBrief, risk: s.risk,
+        postedAt: post.postedAt, likes: post.likes, replies: post.replies,
+        reposts: post.reposts, quotes: post.quotes, views: post.views, followers: target?.followers,
+        source: isFreshReach ? "fresh-reach" : "target", freshReach: targetFreshEvidence, manual: !contribution.eligible,
+      };
+      opps.set(post.id, opp);
+      seen.set(post.id, { score: s.score, reason, category, products, anchor: s.anchor, replyMove: s.replyMove, replyBrief: s.replyBrief, risk: s.risk });
+    }
+    const contribution = assessXContribution(opp);
+    if (!contribution.eligible) toast(`Your selected post: ${contribution.reason.toLowerCase()}. Review the draft carefully.`);
+    const groundedGuidance = contribution.ready ? opp : undefined;
+    const angle = initialAngle(groundedGuidance?.category);
+    const authorLine = "a user selected target account";
+    const opportunityLine = draftOpportunityLine(opp);
+    const resp = await send<{ reply?: string; error?: string }>({
+      type: "DRAFT_REPLY", ownerHandle: account && account === inboundOwner ? account : undefined, author: post.author, text: post.text.slice(0, X_PAYLOAD_LIMITS.text), context: post.context?.slice(0, X_PAYLOAD_LIMITS.context), angle, style: preferredReplyStyle(),
+      product: productContext(opp.products?.[0])?.slice(0, X_PAYLOAD_LIMITS.product), reason: groundedGuidance?.reason?.slice(0, X_PAYLOAD_LIMITS.reason), category: groundedGuidance?.category, anchor: groundedGuidance?.anchor, replyBrief: groundedGuidance?.replyBrief,
+      authorLine, opportunityLine,
+    });
+    if (resp?.error === "no-key") { toast("Add your Anthropic key in the Goobi panel to draft replies."); return; }
+    if (!current()) return;
+    if (resp?.reply) {
+      targetSources.set(handle, draftSource(resp.reply, post.id, account));
+      targetDrafts.set(handle, resp.reply);
+    } else toast("Couldn't draft a reply — try again.");
+  } finally { targetBusy.delete(handle); goobiDrafting = false; refreshGoobi(); renderDock(); }
+}
+
+function buildTargets(): HTMLElement {
+  const wrap = document.createElement("div"); wrap.className = "ideas"; // reuse the flex-scroll container
+  const head = document.createElement("div"); head.className = "ideahead";
+  if (!myFollowers) {
+    const gate = document.createElement("div"); gate.className = "idea-gate";
+    const t = document.createElement("div"); t.className = "ideagate-t"; t.textContent = "Set your follower count first";
+    const p = document.createElement("div"); p.className = "ideasub"; p.textContent = "Targeting needs your size so it only suggests accounts you can actually reach. Add it in the Goobi side panel."; p.style.marginTop = "8px";
+    gate.append(t, p); head.append(gate); wrap.append(head);
+    return wrap;
+  }
+  const locked = currentReplyPace().level === "easeoff"; // same adaptive pace source as the dock chip
+  const shortlist = syncFreshReachShortlistIntoRadar(); // idempotent; also drops expired 30-day winners
+  const sub = document.createElement("div"); sub.className = "ideasub";
+  sub.textContent = "Fresh Reach uses Latest plus three Top discovery lenses, then checks up to 24 due accounts for genuinely early originals. Four rotating lanes go to massive accounts you pin; measured winners and new evidence-backed accounts keep separate coverage. Every post still needs a specific contribution.";
+  head.append(sub);
+  const watchHead = document.createElement("div"); watchHead.className = "tg-radar-head";
+  const watchCopy = document.createElement("div");
+  const watchTitle = document.createElement("div"); watchTitle.className = "tg-sughead"; watchTitle.textContent = `Massive watchlist · ${freshReachWatchStore.entries.length}/${FRESH_REACH_WATCHLIST_MAX}`;
+  const watchMeta = document.createElement("div"); watchMeta.className = "tg-foot"; watchMeta.textContent = "Private pins · up to four due accounts checked per hunt · relevance still required";
+  watchCopy.append(watchTitle, watchMeta);
+  const scanWatch = document.createElement("button"); scanWatch.className = "scanb tg-track"; scanWatch.textContent = findingSpots ? "Scanning…" : "Scan pinned";
+  scanWatch.disabled = findingSpots || locked || !freshReachWatchStore.entries.length; scanWatch.onclick = () => void findSpots("fresh-reach");
+  watchHead.append(watchCopy, scanWatch); head.append(watchHead);
+  const watchAdd = document.createElement("div"); watchAdd.className = "tg-add";
+  const watchInput = document.createElement("input"); watchInput.className = "idea-steerin"; watchInput.placeholder = "@massive account to scan directly";
+  const watchButton = document.createElement("button"); watchButton.className = "scanb"; watchButton.textContent = freshReachWatchAdding ? "…" : "Pin"; watchButton.disabled = freshReachWatchAdding;
+  const doWatchAdd = () => { const value = watchInput.value; watchInput.value = ""; void addFreshReachWatch(value); };
+  watchButton.onclick = doWatchAdd; watchInput.onkeydown = (event) => { if (event.key === "Enter") { event.preventDefault(); doWatchAdd(); } };
+  watchAdd.append(watchInput, watchButton); head.append(watchAdd);
+  if (freshReachWatchMsg) { const message = document.createElement("div"); message.className = "ideasub"; message.textContent = freshReachWatchMsg; head.append(message); }
+  for (const entry of freshReachWatchStore.entries) {
+    const row = document.createElement("div"); row.className = "tg-sug tg-radar-row";
+    row.append(avatarChip(entry.handle, lastSeenFor(entry.handle)));
+    const mid = document.createElement("div"); mid.style.flex = "1"; mid.style.minWidth = "0";
+    const link = document.createElement("a") as HTMLAnchorElement; link.className = "ins-h"; link.textContent = `@${entry.handle}`; link.href = `https://x.com/${entry.handle}`; link.target = "_blank"; link.rel = "noopener"; link.style.textDecoration = "none";
+    const meta = document.createElement("div"); meta.className = "ins-meta";
+    const facts = [`${fmtCount(entry.followers)} followers`, entry.lastCheckedAt ? `checked ${fmtAge(entry.lastCheckedAt)}` : "waiting for first scan"];
+    if (entry.strongOpenings) facts.push(`${entry.strongOpenings} strong ${entry.strongOpenings === 1 ? "opening" : "openings"}`);
+    meta.textContent = facts.join(" · "); mid.append(link, meta);
+    const remove = document.createElement("button"); remove.className = "lk"; remove.textContent = "Remove"; remove.title = `Stop direct scans for @${entry.handle}`; remove.onclick = () => removeFreshReachWatch(entry.handle);
+    row.append(mid, remove); head.append(row);
+  }
+  const targetLabel = document.createElement("div"); targetLabel.className = "tg-sughead"; targetLabel.textContent = "Practical Targets"; head.append(targetLabel);
+  const addRow = document.createElement("div"); addRow.className = "tg-add";
+  const inp = document.createElement("input"); inp.className = "idea-steerin"; inp.placeholder = "@handle to track";
+  const addB = document.createElement("button"); addB.className = "scanb"; addB.textContent = targetAdding ? "…" : "Track"; addB.disabled = targetAdding;
+  const doAdd = () => { const v = inp.value; inp.value = ""; void addTargetByHandle(v); };
+  addB.onclick = doAdd; inp.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); doAdd(); } };
+  addRow.append(inp, addB); head.append(addRow);
+  if (targetAddMsg) { const m = document.createElement("div"); m.className = "ideasub"; m.textContent = targetAddMsg; head.append(m); }
+  // Actively expand the saved Fresh Reach radar (a governed rotating Top search). Auto-runs once per session.
+  const hhB = document.createElement("button"); hhB.className = "scanb tg-hh"; hhB.disabled = heavyLoading;
+  hhB.textContent = heavyLoading ? "⚡ Expanding radar…" : heavyHitters.size ? "⚡ Find more accounts" : "⚡ Build Fresh Reach radar";
+  hhB.onclick = () => void findHeavyHitters(false, nextFreshReachExploreQuery(xNiche));
+  head.append(hhB);
+  const hasDiscoveredRadar = [...heavyHitters.values()].some((entry) => entry.source === "top" || entry.source === "latest");
+  if (xNiche.trim() && !hasDiscoveredRadar && !heavyLoading && !heavyTried) { markFreshRadarTried(); void findHeavyHitters(); }
+  wrap.append(head);
+
+  const now = Date.now();
+  const agg = aggregateAccounts(replyLog.sent, now); // one pass → reused for suggestions + every target's standing
+  const body = document.createElement("div"); body.className = "dl";
+  if (locked) { const l = document.createElement("div"); l.className = "tg-warn"; l.style.margin = "0 0 4px"; l.textContent = "Adaptive pace pressure is high — targeting pauses while it decays. Use Reset local pace if Goobi's session baseline no longer reflects what you're doing; it does not reset X."; body.append(l); }
+
+  const freshMeasured = replyLog.sent.filter((record) => record.source === "fresh-reach");
+  const apiMatchedRecords = freshMeasured.filter((record) => record.confirmation === "rapidapi" || record.outcome?.tweetId);
+  const viewMatchedRecords = apiMatchedRecords.filter((record) => record.outcome?.views != null);
+  const settledViewRecords = viewMatchedRecords.filter((record) => record.outcome?.frozen === true);
+  const measurement = document.createElement("div"); measurement.className = "tg-foot"; measurement.style.margin = "4px 0 10px";
+  measurement.textContent = `Fresh measurement · ${freshMeasured.length} logged → ${apiMatchedRecords.length} API matched → ${viewMatchedRecords.length} with views → ${settledViewRecords.length} settled → ${shortlist.length} accounts kept`;
+  measurement.title = "The keep-list uses only settled Fresh Reach replies that RapidAPI matched to an actual reply tweet and for which X reported views. A reply recorded after its opening expired cannot teach the winner lane.";
+  body.append(measurement);
+
+  if (shortlist.length) {
+    const keepHead = document.createElement("div"); keepHead.className = "tg-radar-head";
+    const keepCopy = document.createElement("div");
+    const keepTitle = document.createElement("div"); keepTitle.className = "tg-sughead"; keepTitle.textContent = `Massive account keep-list · ${shortlist.length}/10`;
+    const keepMeta = document.createElement("div"); keepMeta.className = "tg-foot"; keepMeta.textContent = "Settled X-reported views on your actual Fresh Reach replies · winner lane checked first";
+    keepCopy.append(keepTitle, keepMeta);
+    const scanKeep = document.createElement("button"); scanKeep.className = "scanb tg-track"; scanKeep.textContent = findingSpots ? "Scanning…" : "Scan winners";
+    scanKeep.disabled = findingSpots || locked; scanKeep.onclick = () => void findSpots("fresh-reach");
+    keepHead.append(keepCopy, scanKeep); body.append(keepHead);
+    for (const winner of shortlist) {
+      const row = document.createElement("div"); row.className = "tg-sug tg-radar-row";
+      row.append(avatarChip(winner.handle, lastSeenFor(winner.handle)));
+      const mid = document.createElement("div"); mid.style.flex = "1"; mid.style.minWidth = "0";
+      const link = document.createElement("a") as HTMLAnchorElement; link.className = "ins-h"; link.textContent = `@${winner.handle}`; link.href = `https://x.com/${winner.handle}`; link.target = "_blank"; link.rel = "noopener"; link.style.textDecoration = "none"; mid.append(link);
+      const meta = document.createElement("div"); meta.className = "ins-meta";
+      meta.textContent = `${fmtCount(winner.followers)} followers · ~${fmtCount(winner.averageReplyViews)} reply views avg · best ${fmtCount(winner.bestReplyViews)} · ${winner.outcomes} settled · ${winner.confidence}`;
+      meta.title = "Views are measured on your reply tweet through RapidAPI after the outcome settles. This is correlation with the account/thread, not proof that the account caused those views.";
+      mid.append(meta); row.append(mid); body.append(row);
+    }
+  }
+
+  const radarAccounts = [...heavyHitters.entries()]
+    .filter(([, entry]) => !entry.shortlisted && entry.at && now - entry.at < HEAVY_HITTER_TTL_MS)
+    .sort((a, b) => {
+      const as = a[1].shortlisted ? 1 : 0, bs = b[1].shortlisted ? 1 : 0;
+      const ay = (a[1].strongOpenings ?? 0) / Math.max(1, a[1].checks ?? 0);
+      const by = (b[1].strongOpenings ?? 0) / Math.max(1, b[1].checks ?? 0);
+      return bs - as || (b[1].replyViewScore ?? 0) - (a[1].replyViewScore ?? 0)
+        || by - ay || (b[1].strongOpenings ?? 0) - (a[1].strongOpenings ?? 0)
+        || (freshReachAbsoluteDistribution(
+          decayFreshReachMetric(b[1].peakViews, b[1].peakViewsObservedAt ?? b[1].lastSeenAt ?? b[1].discoveredAt, now),
+          decayFreshReachMetric(b[1].peakEngagements, b[1].peakEngagementsObservedAt ?? b[1].lastSeenAt ?? b[1].discoveredAt, now),
+        ) ?? 0) - (freshReachAbsoluteDistribution(
+          decayFreshReachMetric(a[1].peakViews, a[1].peakViewsObservedAt ?? a[1].lastSeenAt ?? a[1].discoveredAt, now),
+          decayFreshReachMetric(a[1].peakEngagements, a[1].peakEngagementsObservedAt ?? a[1].lastSeenAt ?? a[1].discoveredAt, now),
+        ) ?? 0)
+        || (decayFreshReachEvidence(b[1].distributionScore, b[1].distributionObservedAt ?? b[1].lastSeenAt ?? b[1].discoveredAt, now) ?? 0)
+          - (decayFreshReachEvidence(a[1].distributionScore, a[1].distributionObservedAt ?? a[1].lastSeenAt ?? a[1].discoveredAt, now) ?? 0)
+        || b[1].engRate - a[1].engRate || b[1].followers - a[1].followers;
+    });
+  if (radarAccounts.length) {
+    const radarHead = document.createElement("div"); radarHead.className = "tg-radar-head";
+    const radarCopy = document.createElement("div");
+    const radarTitle = document.createElement("div"); radarTitle.className = "tg-sughead"; radarTitle.textContent = `Fresh Reach radar · ${radarAccounts.length} saved`;
+    const radarMeta = document.createElement("div"); radarMeta.className = "tg-foot";
+    const massiveN = radarAccounts.filter(([, entry]) => isMassiveFreshReachAccount(entry.followers, myFollowers)).length;
+    radarMeta.textContent = `${massiveN} massive · remembered for 30 days · measured winners plus up to 3 evidence-backed massive discoveries choose the next 24 checks`;
+    radarCopy.append(radarTitle, radarMeta);
+    const scanRadar = document.createElement("button"); scanRadar.className = "scanb tg-track"; scanRadar.textContent = findingSpots ? "Scanning…" : "Scan + expand";
+    scanRadar.disabled = findingSpots || locked; scanRadar.onclick = () => void findSpots("fresh-reach");
+    radarHead.append(radarCopy, scanRadar); body.append(radarHead);
+    for (const [handle, entry] of radarAccounts.slice(0, showAllFreshRadar ? radarAccounts.length : 12)) {
+      const row = document.createElement("div"); row.className = "tg-sug tg-radar-row";
+      row.append(avatarChip(handle, lastSeenFor(handle)));
+      const mid = document.createElement("div"); mid.style.flex = "1"; mid.style.minWidth = "0";
+      const link = document.createElement("a") as HTMLAnchorElement; link.className = "ins-h"; link.textContent = `@${handle}`; link.href = `https://x.com/${handle}`; link.target = "_blank"; link.rel = "noopener"; link.style.textDecoration = "none"; mid.append(link);
+      const meta = document.createElement("div"); meta.className = "ins-meta";
+      const facts = [`${fmtCount(entry.followers)} followers`, isMassiveFreshReachAccount(entry.followers, myFollowers) ? "massive exploration" : "practical reach"];
+      if ((decayFreshReachEvidence(entry.distributionScore, entry.distributionObservedAt ?? entry.lastSeenAt ?? entry.discoveredAt, now) ?? 0) >= 0.58) facts.push("recent breakout distribution");
+      if (entry.peakViews != null) facts.push(`recent peak ${fmtCount(entry.peakViews)} views${entry.peakViewsObservedAt ? ` (${fmtAge(entry.peakViewsObservedAt)})` : ""}`);
+      if (entry.peakEngagements != null) facts.push(`${fmtCount(entry.peakEngagements)} recent peak engagements${entry.peakEngagementsObservedAt ? ` (${fmtAge(entry.peakEngagementsObservedAt)})` : ""}`);
+      if (entry.strongOpenings) facts.push(`${entry.strongOpenings} strong ${entry.strongOpenings === 1 ? "opening" : "openings"}`);
+      if (entry.lastCheckedAt) facts.push(`checked ${fmtAge(entry.lastCheckedAt)}`);
+      meta.textContent = facts.join(" · "); mid.append(meta); row.append(mid); body.append(row);
+    }
+    if (radarAccounts.length > 12) {
+      const more = document.createElement("button"); more.className = "lk";
+      more.textContent = showAllFreshRadar ? "Show strongest 12" : `Show all ${radarAccounts.length} saved accounts`;
+      more.title = showAllFreshRadar ? "Collapse the radar list" : `${radarAccounts.length - 12} more accounts remain in automatic scan rotation even while hidden`;
+      more.onclick = () => { toggleShowAllFreshRadar(); renderDock(); };
+      body.append(more);
+    }
+  }
+
+  // Suggested for you — FREE: the in-niche authors your last "Find spots" search already cached in
+  // authorReach (followers only at Tier A), gated to the reach sweet-spot, ranked by suggestionScore.
+  const tracked = new Set(targetStore.targets.map((t) => t.handle.toLowerCase()));
+  const cands: SuggestionInput[] = [];
+  for (const [handle, r] of authorReach) {
+    const f = r.followers; if (f == null) continue;
+    const hl = handle.toLowerCase();
+    if (hl === selfHandle || tracked.has(hl)) continue;
+    if (excludeFromTargets(f, myFollowers) || !inReachBand(f, myFollowers)) continue;
+    const ratio = r.following != null && f > 0 ? r.following / f : undefined;
+    cands.push({ handle, followers: f, following: r.following, bioTier: r.bio ? builderTier(r.bio, xNiche, ratio) : undefined, engRate: heavyHitters.get(hl)?.engRate, learnedMult: learnedMultForHandle(handle, agg) });
+  }
+  // Tier-B enrichment: fill following + bio for the strongest few candidates (cheap /user, capped at
+  // REACH_CAP + governed via maybeFetchReach, which re-renders on completion) → openness + niche light up.
+  for (const c of cands.filter((x) => x.following == null).sort((a, b) => b.followers - a.followers).slice(0, 8)) maybeFetchReach(c.handle);
+  const suggestions = rankSuggestions(cands, myFollowers, dismissedSuggestions, 5);
+  if (suggestions.length) {
+    const sh = document.createElement("div"); sh.className = "tg-sughead"; sh.textContent = "Suggested for you"; body.append(sh);
+    const by = document.createElement("div"); by.className = "tg-foot"; by.style.margin = "0 0 6px"; by.textContent = "Practical-size accounts you may want to track continuously. Massive accounts stay in the automatic Fresh Reach radar instead of the ambient Target poller."; body.append(by);
+    for (const s of suggestions) {
+      const sc = document.createElement("div"); sc.className = "tg-sug";
+      sc.append(avatarChip(s.handle, lastSeenFor(s.handle)));
+      const mid = document.createElement("div"); mid.style.flex = "1"; mid.style.minWidth = "0";
+      const h = document.createElement("a") as HTMLAnchorElement; h.className = "ins-h"; h.textContent = "@" + s.handle; h.href = `https://x.com/${s.handle}`; h.target = "_blank"; h.rel = "noopener"; h.style.textDecoration = "none"; mid.append(h);
+      const why = document.createElement("div"); why.className = "ins-meta"; why.textContent = suggestionReason(s, myFollowers); mid.append(why);
+      sc.append(mid);
+      const track = document.createElement("button"); track.className = "scanb tg-track"; track.textContent = "+ Track"; track.disabled = locked; track.onclick = () => trackSuggestion(s.handle, s.followers); sc.append(track);
+      const dis = document.createElement("button"); dis.className = "tg-x"; dis.textContent = "×"; dis.title = "Not interested"; dis.onclick = () => { dismissedSuggestions.add(s.handle.toLowerCase()); renderDock(); }; sc.append(dis);
+      body.append(sc);
+    }
+  }
+
+  if (!targetStore.targets.length) {
+    const e = document.createElement("div"); e.className = "idea-empty";
+    e.textContent = suggestions.length ? "Track a practical suggestion above, or let Fresh Reach keep scanning the saved radar automatically." : "Add a practical target by @handle, or expand the Fresh Reach radar to discover larger accounts automatically.";
+    body.append(e);
+  }
+  if (!locked) void pollTargets(); // ambient freshness — ≤5 budgeted polls, per-target 12-min TTL, conserve-mode-aware
+  // Live posts float to the top: the whole point is catching the early window without clicking.
+  const targetSortNow = Date.now();
+  const trackedSorted = [...targetStore.targets].sort((a, b) => {
+    const pa = targetPosts.get(a.handle), pb = targetPosts.get(b.handle);
+    const la = pa?.postedAt && freshnessLabel(pa.postedAt, targetSortNow)?.live ? 1 : 0;
+    const lb = pb?.postedAt && freshnessLabel(pb.postedAt, targetSortNow)?.live ? 1 : 0;
+    if (la !== lb) return lb - la;
+    const ta = adjustedTargetTime(pa?.postedAt, pa ? opportunityMomentum(pa.id, targetSortNow) : undefined);
+    const tb = adjustedTargetTime(pb?.postedAt, pb ? opportunityMomentum(pb.id, targetSortNow) : undefined);
+    return tb - ta || (pb?.postedAt ?? 0) - (pa?.postedAt ?? 0) || a.handle.localeCompare(b.handle);
+  });
+  for (const tg of trackedSorted) {
+    const c = document.createElement("div"); c.className = "tg-card";
+    const top = document.createElement("div"); top.className = "tg-top";
+    top.append(avatarChip(tg.handle, lastSeenFor(tg.handle)));
+    const mid = document.createElement("div"); mid.style.flex = "1"; mid.style.minWidth = "0";
+    const h = document.createElement("a") as HTMLAnchorElement; h.className = "ins-h"; h.textContent = "@" + tg.handle; h.href = `https://x.com/${tg.handle}`; h.target = "_blank"; h.rel = "noopener"; h.style.textDecoration = "none";
+    mid.append(h);
+    const meta = document.createElement("div"); meta.className = "ins-meta";
+    const bits: string[] = [];
+    if (tg.followers) bits.push(`${fmtCount(tg.followers)} followers`);
+    const rl = reachMultipleLabel(tg.followers, myFollowers); if (rl) bits.push(rl);
+    if (inReachBand(tg.followers, myFollowers)) bits.push("in reach");
+    meta.textContent = bits.join(" · ");
+    mid.append(meta); top.append(mid);
+    const rm = document.createElement("button"); rm.className = "tg-x"; rm.textContent = "×"; rm.title = "Stop tracking";
+    rm.onclick = () => { targetStore = removeTarget(targetStore, tg.handle); targetPosts.delete(tg.handle); targetDrafts.delete(tg.handle); persistTargets(); renderDock(); };
+    top.append(rm); c.append(top);
+    const st = targetStanding(tg.handle, agg); const stEl = document.createElement("div"); stEl.className = `tg-stand ${st.cls}`; stEl.textContent = st.text; c.append(stEl);
+
+    const busy = targetBusy.has(tg.handle);
+    const post = targetPosts.get(tg.handle);
+    if (!post) {
+      const find = document.createElement("button"); find.className = "tg-find"; find.textContent = busy ? "Looking…" : "Find latest original →"; find.disabled = busy || locked; find.onclick = () => void findTargetPost(tg.handle); c.append(find);
+    } else if (!post.text) {
+      const none = document.createElement("div"); none.className = "ins-meta"; none.style.marginTop = "8px"; none.textContent = "No recent original post found right now.";
+      const retry = document.createElement("button"); retry.className = "tg-find"; retry.textContent = "Check again"; retry.disabled = locked; retry.onclick = () => void findTargetPost(tg.handle);
+      c.append(none, retry);
+    } else {
+      const pv = document.createElement("div"); pv.className = "tg-post"; pv.textContent = post.text; c.append(pv);
+      const fl = freshnessLabel(post.postedAt, now);
+      if (fl) { const f = document.createElement("div"); f.className = `tg-fresh ${fl.live ? "tg-live" : ""}`; f.textContent = (fl.live ? "● " : "") + fl.text; c.append(f); }
+      const rising = opportunityMomentum(post.id, now);
+      if (rising && rising.score >= 0.25 && !!fl?.live && slotOdds(post.replies) > 0.45) {
+        const mv = document.createElement("div"); mv.className = "tg-fresh tg-live";
+        const pace = rising.viewsPerHour != null ? `${fmtCount(Math.round(rising.viewsPerHour))} views/hr` : `${fmtCount(Math.round(rising.engagementsPerHour ?? 0))} engagements/hr`;
+        mv.textContent = `↗ Picking up · ~${pace}`;
+        mv.title = "Measured from two RapidAPI snapshots. This gives the target a small freshness tie-break only; it does not override fit or reply competition."; c.append(mv);
+      }
+      // The FREE competition read (reply count came with the fetch): early = high-impression window.
+      const early = earlyLabel(post.replies, post.postedAt, now);
+      if (early) { const e = document.createElement("div"); e.className = `tg-fresh ${early.level === "early" ? "tg-live" : ""}`; e.textContent = (early.level === "early" ? "◔ " : "") + early.text; c.append(e); }
+      const draft = targetDrafts.get(tg.handle);
+      if (!draft) {
+        const d = document.createElement("button"); d.className = "tg-find"; d.textContent = busy ? "Drafting…" : "Draft a reply ↗"; d.disabled = busy || locked; d.onclick = () => void draftTargetReply(tg.handle); c.append(d);
+      } else {
+        const ta = document.createElement("textarea"); ta.className = "idea-ta"; ta.value = draft; ta.rows = Math.min(8, Math.max(3, Math.ceil(draft.length / 42))); ta.style.fontSize = "13.5px"; ta.style.marginTop = "8px";
+        const warning = document.createElement("div"); warning.className = "tg-warn";
+        const updateHint = () => {
+          const hint = replyQualityWarning(ta.value, post.text);
+          warning.textContent = hint;
+          warning.hidden = !hint;
+        };
+        updateHint();
+        ta.oninput = () => { targetDrafts.set(tg.handle, ta.value); updateHint(); };
+        c.append(ta, warning);
+        const row = document.createElement("div"); row.className = "idea-actions";
+        const visiblePost = !replyReviewNeedsPage(post.id, opps.get(post.id));
+        const handoff = document.createElement("button"); handoff.className = "idea-open"; handoff.textContent = visiblePost ? "Start typing challenge" : "Open post & start typing ↗";
+        handoff.onclick = () => {
+          const liveDraft = targetDrafts.get(tg.handle) || "";
+          const sharedOpp = opps.get(post.id);
+          draftOppId = post.id; draftOppAuthor = tg.handle;
+          lastDraft = { author: post.author, text: post.text, oppId: post.id, angle: initialAngle(sharedOpp?.category) };
+          void handoffReply(liveDraft, false, targetSources.get(tg.handle));
+        };
+        row.append(handoff); c.append(row);
+        const foot = document.createElement("div"); foot.className = "tg-foot"; foot.textContent = visiblePost
+          ? "Edit the draft until it sounds like you. Then type it into X with Goobi’s guide."
+          : "Open the exact post in this tab and type your reply with Goobi’s guide. Review and post on X.";
+        c.append(foot);
+      }
+    }
+    body.append(c);
+  }
+  wrap.append(body);
+  return wrap;
+}
+
+function buildIdeas(): HTMLElement {
+  const wrap = document.createElement("div"); wrap.className = "ideas";
+  const nicheReady = !!xNiche.trim();
+  const working = workingIdeas(); const posted = postedIdeas();
+  const seedDrafts = working.filter((i) => i.origin === "seed");
+  const suggestions = working.filter((i) => i.origin !== "seed");
+
+  // Primary creation path: one thought in, one editable post out.
+  const compose = document.createElement("section"); compose.className = "idea-compose"; compose.setAttribute("aria-labelledby", "rough-idea-title");
+  const composeTop = document.createElement("div"); composeTop.className = "idea-compose-top";
+  const composeCopy = document.createElement("div");
+  const composeTitle = document.createElement("div"); composeTitle.className = "idea-compose-title"; composeTitle.id = "rough-idea-title"; composeTitle.textContent = "Start with a rough idea";
+  const composeSub = document.createElement("div"); composeSub.className = "idea-compose-sub"; composeSub.textContent = "Goobi will shape the thought in your voice. You review every word.";
+  composeCopy.append(composeTitle, composeSub); composeTop.append(composeCopy); compose.append(composeTop);
+  const rough = document.createElement("textarea"); rough.className = "idea-rough"; rough.rows = 3; rough.value = roughIdea;
+  rough.placeholder = "e.g. Shipping faster got easier when I stopped treating every feature like a launch…";
+  rough.setAttribute("aria-label", "Rough post idea"); rough.disabled = roughBusy;
+  rough.oninput = () => { roughIdea = rough.value; polish.disabled = !rough.value.trim() || roughBusy; roughCount.textContent = `${rough.value.trim().length} characters`; };
+  rough.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && rough.value.trim() && !roughBusy) { e.preventDefault(); roughIdea = rough.value; void polishRoughIdea(); } };
+  const composeActions = document.createElement("div"); composeActions.className = "idea-compose-actions";
+  const roughCount = document.createElement("span"); roughCount.className = "idea-rough-count"; roughCount.textContent = `${roughIdea.trim().length} characters`;
+  const polish = document.createElement("button"); polish.className = "idea-polish"; polish.textContent = roughBusy ? "Polishing…" : "Polish into a post"; polish.disabled = !roughIdea.trim() || roughBusy; polish.title = "Polish this idea (⌘/Ctrl + Enter)";
+  polish.onclick = () => { roughIdea = rough.value; void polishRoughIdea(); };
+  composeActions.append(roughCount, polish); compose.append(rough, composeActions);
+  if (roughBusy) { const busy = document.createElement("div"); busy.className = "idea-compose-status"; busy.setAttribute("role", "status"); busy.textContent = "Shaping one editable post from your thought…"; compose.append(busy); }
+  if (roughError) { const er = document.createElement("div"); er.className = "idea-compose-error"; er.setAttribute("role", "alert"); er.textContent = roughError; compose.append(er); }
+  wrap.append(compose);
+
+  if (seedDrafts.length) {
+    const seeds = document.createElement("section"); seeds.className = "idea-seeds";
+    const st = document.createElement("div"); st.className = "idea-section-title"; st.textContent = `Your drafts (${seedDrafts.length})`; seeds.append(st);
+    for (const idea of seedDrafts) seeds.append(ideaCard(idea));
+    wrap.append(seeds);
+  }
+
+  const head = document.createElement("div"); head.className = "ideahead";
+  // Row 1 — streak (left) + the Generate action anchored top-right (no longer buried mid-stack).
+  const top = document.createElement("div"); top.className = "ideahead-top";
+  const left = document.createElement("div");
+  if (posted.length) {
+    left.className = "idea-streak";
+    const streak = postedStreak();
+    left.append(document.createTextNode(`Posted ${posted.length}`));
+    if (streak) { left.append(document.createTextNode(" · ")); const b = document.createElement("b"); b.textContent = `🔥 ${streak}-day`; left.append(b); }
+  }
+  const sectionTitle = document.createElement("div"); sectionTitle.className = "idea-section-title"; sectionTitle.textContent = `Suggestions (${suggestions.length})`;
+  left.prepend(sectionTitle);
+  const gen = document.createElement("button"); gen.className = "scanb";
+  gen.textContent = ideasLoading ? "Finding…" : "Generate 5";
+  gen.disabled = ideasLoading || !nicheReady; gen.title = nicheReady ? "Find fresh post suggestions from what's working in your niche" : "Set your niche in the Goobi panel first"; gen.onclick = () => void generateIdeas();
+  const pinnedSuggestions = suggestions.filter((i) => i.pinned).length;
+  const clear = document.createElement("button"); clear.className = "idea-clear" + (clearIdeasArmed ? " armed" : "");
+  clear.textContent = clearIdeasArmed ? `Clear ${suggestions.length}${pinnedSuggestions ? ` (${pinnedSuggestions} pinned)` : ""}?` : "Clear suggestions";
+  clear.title = "Clear generated suggestions only; your rough-idea drafts and posted history are preserved";
+  clear.disabled = !suggestions.length || ideasLoading; clear.onclick = clearWorkingIdeas;
+  const undoClear = document.createElement("button"); undoClear.className = "idea-clear"; undoClear.textContent = "Undo clear"; undoClear.hidden = !clearedSuggestions.length; undoClear.onclick = undoClearSuggestions;
+  const rgrp = document.createElement("div"); rgrp.className = "idea-head-actions"; rgrp.append(gen, clear, undoClear);
+  top.append(left, rgrp); head.append(top);
+  if (!nicheReady) { const n = document.createElement("div"); n.className = "idea-niche-note"; n.textContent = "Set your niche in the Goobi panel to generate suggestions. You can still polish your own idea above."; head.append(n); }
+  // Batch call-out summary — always visible so you triage at a glance ("2 strong to ship, 1 weak to fix").
+  const graded = suggestions.filter((i) => i.grade);
+  if (graded.length) {
+    const counts: Record<"strong" | "ok" | "weak", number> = { strong: 0, ok: 0, weak: 0 };
+    for (const i of graded) counts[i.grade!.tier]++;
+    const sm = document.createElement("div"); sm.className = "idea-summary";
+    (["strong", "ok", "weak"] as const).forEach((t) => {
+      if (!counts[t]) return;
+      if (sm.childNodes.length) sm.append(document.createTextNode(" · "));
+      const s = document.createElement("b"); s.textContent = `${TIER_UI[t].icon} ${counts[t]} ${TIER_UI[t].label}`; s.style.color = TIER_UI[t].color; sm.append(s);
+    });
+    sm.title = "How many working drafts read as unmistakably YOU (strong) vs generic-leaning (ok/weak). Ship the strong; tap ✎ Improve on the rest.";
+    head.append(sm);
+  }
+  if (ideasInsightsOpen) { // the insight rows below collapse by default so the idea LIST gets the room
+  // Row 2 — sub + reach folded into one muted line.
+  const sub = document.createElement("div"); sub.className = "ideasub";
+  sub.textContent = "Remixes your niche's winning patterns into your voice — you review and post." + (myFollowers > 0 ? ` · tuned to ~${fmtCount(myFollowers)} followers` : "");
+  head.append(sub);
+  // Row 3 — the batch's shapes (MODEL-picked patterns; distinct from the measured line below).
+  const pats = Array.from(new Set(suggestions.map((i) => i.pattern).filter(Boolean))).slice(0, 3);
+  if (pats.length) { const tr = document.createElement("div"); tr.className = "idea-trend"; tr.append(document.createTextNode("Batch shapes (model-picked): ")); const b = document.createElement("b"); b.textContent = pats.join(" · "); tr.append(b); head.append(tr); }
+  // Row 4 — exact idea outcomes take precedence; until enough settle, use all own posts as context.
+  const ideaMsl = measuredIdeaShapeLine();
+  if (ideaMsl) {
+    const tr = document.createElement("div"); tr.className = "idea-trend";
+    tr.textContent = `✓ Verified idea results: ${ideaMsl.line.split("their ").join("your ")}`;
+    tr.title = `Only drafts uniquely matched to real X posts, settled >48h, using X-reported ${ideaMsl.metric}. This is the signal future idea batches receive.`;
+    head.append(tr);
+  }
+  const msl = ideaMsl ? null : measuredShapeLine();
+  if (msl) {
+    const tr = document.createElement("div"); tr.className = "idea-trend";
+    tr.textContent = `📐 Measured: ${msl.line.split("their ").join("your ")}`;
+    tr.title = `From your own settled posts (>48h old, X-reported ${msl.metric}), shape median vs your overall median, n=${msl.n}. Correlation, not causation — the generator gets this as a soft preference, never a rule.`;
+    head.append(tr);
+  }
+  // Row 5 — biggest one-day gainer this week (topPostId was computed daily and consumed by nothing).
+  {
+    let bestDay: { views: number; id: string } | undefined;
+    const cut = dayKey(Date.now() - 7 * 24 * HOUR_MS);
+    for (const [k, sn] of Object.entries(learn.snaps)) {
+      if (k >= cut && sn.hadViews && sn.topPostId && (bestDay == null || sn.views > bestDay.views)) bestDay = { views: sn.views, id: sn.topPostId };
+    }
+    const post = bestDay ? (ownStats ?? []).find((pp) => pp.id === bestDay!.id) : undefined;
+    if (bestDay && post && bestDay.views > 0) {
+      const tr = document.createElement("div"); tr.className = "idea-trend";
+      tr.textContent = `📈 Biggest one-day gainer this week: “${post.text.slice(0, 56)}${post.text.length > 56 ? "…" : ""}” +${fmtCount(bestDay.views)} views`;
+      tr.title = "Measured: the post that drove your largest single-day view growth in the last 7 days (X-reported, daily scan). A one-day delta, not a weekly total.";
+      head.append(tr);
+    }
+  }
+  } // end ideasInsightsOpen — the collapsed insight rows
+  wrap.append(head);
+
+  const body = document.createElement("div"); body.className = "dl idea-list";
+  if (ideasLoading) {
+    const stage = document.createElement("div"); stage.className = "idea-load"; // Goobi dances here (mounted after the dock is in the DOM)
+    const cap = document.createElement("div"); cap.className = "idea-loadcap"; cap.textContent = "Reading the top posts in your niche, then writing in your voice…";
+    body.append(stage, cap);
+    for (const idea of suggestions) { const card = ideaCard(idea); card.classList.add("dimmed"); body.append(card); } // your queue stays visible through a generate
+  } else if (ideasError) {
+    const err = document.createElement("div"); err.className = "idea-err";
+    const et = document.createElement("div"); et.className = "idea-err-t"; et.textContent = ideasError; err.append(et);
+    const retry = document.createElement("button"); retry.className = "scanb"; retry.textContent = "Try again"; retry.onclick = () => void generateIdeas(); err.append(retry);
+    body.append(err);
+    for (const idea of suggestions) body.append(ideaCard(idea));
+  } else {
+    if (!suggestions.length) { const e = document.createElement("div"); e.className = "idea-empty"; e.textContent = nicheReady ? "No suggestions yet. Generate five when you want fresh angles from your niche." : "Set your niche in the Goobi panel when you want generated suggestions."; body.append(e); }
+    for (const idea of suggestions) body.append(ideaCard(idea));
+    // Shipped — collapsed.
+    if (posted.length) {
+      const tog = document.createElement("div"); tog.className = "idea-shiptog"; tog.textContent = `${shippedOpen ? "▾" : "▸"} Posted history (${posted.length})`;
+      tog.onclick = () => { shippedOpen = !shippedOpen; renderDock(); };
+      body.append(tog);
+      if (shippedOpen) for (const idea of posted) body.append(ideaCard(idea, { shipped: true }));
+    }
+  }
+  wrap.append(body);
+  return wrap;
+}
+
+let dailyDataAvailable = false;
+const dailyFive = createDailyFive({
+  owner: () => inboundOwner && getSelf() === inboundOwner && replyLog.ownerHandle === inboundOwner ? inboundOwner : "",
+  allowed: () => enabled && !paused && !invalidated && contextOK(),
+  available: () => dailyDataAvailable,
+  paceLimited: () => currentReplyPace().level === "easeoff",
+  supporters: supporterSignals,
+  lastReplies: () => replyLog.authors,
+  confirmed: () => new Set(replyLog.sent.filter(isConfirmedReply).flatMap(r => r.postId ? [r.postId] : [])),
+  feed: () => opps.values(),
+  feedStatus: () => flushBusy ? "scanning" : scoreCalls >= MAX_SCORE_CALLS ? "limited" :
+    queue.length ? "scanning" : scanErrorNotified && scoreFailures.size ? "failed" : seen.size ? "ready" : "waiting",
+  rescan,
+  rank: rankScore,
+  read: getLocal,
+  save: safeSet,
+  redraw: () => { if (dockOpen && dockView === "daily") renderDock(); },
+  fetchPage: (path, query) => send<TwttrGetResponse>({ type: "TWTTR_GET", path, query, intent: false }),
+  async score(posts, current) {
+    const picks: Opp[] = [];
+    for (let start = 0; start < posts.length && current(); start += 12) {
+      if (scoreCalls >= MAX_SCORE_CALLS) return { picks, error: "Page scan limit reached. Using the posts already reviewed." };
+      const batch = posts.slice(start, start + 12);
+      const inputs = batch.map((t, i) => ({ i, author: t.author, text: t.text.slice(0, 400), context: t.context?.slice(0, 320) }));
+      scoreCalls++;
+      const result = await send<{ scores?: ScoredPost[]; error?: string }>({ type: "SCORE_POSTS", posts: inputs });
+      if (!current()) break;
+      if (result?.error || !hasCompleteXScores(result?.scores, inputs.map(p => p.i))) {
+        return { picks, error: "Some posts couldn’t be scored. Try Refresh." };
+      }
+      const signals = supporterSignals(Date.now());
+      for (const row of result?.scores ?? []) {
+        const t = batch[row.i];
+        const { text, context } = inputs[row.i];
+        const s = withPeerQuestion(row, text, signals[normalizeWatchHandle(t.author)]);
+        if (!assessXContribution({ ...s, text, context }).eligible) continue;
+        picks.push({
+          id: t.id, author: t.author, name: t.name, avatar: t.avatar, text, context, source: "search",
+          postedAt: t.postedAt, likes: t.likes, views: t.views, replies: t.replies, quotes: t.quotes, reposts: t.reposts, followers: t.followers,
+          score: s.score, category: catId(s.category), reason: s.reason, anchor: s.anchor, replyMove: s.replyMove, replyBrief: s.replyBrief, risk: s.risk,
+        });
+      }
+    }
+    return { picks };
+  },
+  draft(pick) {
+    const o: Opp = opps.get(pick.id) ?? pick;
+    opps.set(o.id, o); // The same grounding, typing handoff and confirmation flow as Replies.
+    void draftFor({ author: o.author, text: o.text, context: o.context, oppId: o.id,
+      angle: initialAngle(o.category), style: preferredReplyStyle(), avatar: o.avatar, products: o.products,
+      name: o.name, isReplyToOwnPost: o.isReplyToOwnPost });
+  },
+});
+
+function openDailyFive() {
+  if (!enabled || invalidated) return;
+  dailyFive.reopen();
+  const alreadyOpen = dockOpen && dockView === "daily";
+  kebabOpen = false;
+  dockOpen = true;
+  dockView = "daily";
+  if (dockPlayOpen) resetPlay();
+  if (goobiWelcomeBack) { goobiWelcomeBack = false; goobiReact("cheer", "Missed you!", "glad you're back", 4000); }
+  touchGoobi();
+  if (!paused && !alreadyOpen) {
+    void refreshOwnStats().catch(() => {}).then(() => { if (!invalidated && enabled && !paused) void maybeRunDailyLearn(); });
+    void ensureTargetOwner();
+  }
+  renderDock();
+}
+
+export function renderDock() {
+  if (!enabled || invalidated || isOverlayResizing()) return;
+  if (dockPlayOpen && dockRoot?.querySelector(".dplay")) return; // playground is live — ambient re-renders must not tear it down under the user
+  const root = ensureDock();
+  // Keep keyboard focus and both scrolling surfaces stable through ambient updates.
+  // Restore after the synchronous rebuild, before paint. No-op on a dismissed overlay.
+  const restoreView = rememberOverlayView(root);
+  queueMicrotask(() => { if (!invalidated) restoreView(); });
+  goobiDockHandle?.destroy(); goobiDockHandle = null; // stop the previous header Goobi before we rebuild (replaceChildren only detaches it)
+  stopIdeasGoobi(); // the ideas-loading dancer (re-mounted below if still loading)
+  root.replaceChildren();
+  const n = opps.size;
+  if (!dockOpen) {
+    const { mood } = goobiStatus();
+    const l = document.createElement("div"); l.className = "l"; l.setAttribute("role", "button"); // div, not button — the pill hosts nested control buttons
+    l.tabIndex = 0; // keep keyboard access (it was a <button> before the nested controls)
+    l.onkeydown = (e) => { if (e.target === l && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openDailyFive(); } };
+    l.title = "Daily Five — open Goobi";
+    l.onclick = openDailyFive;
+    const gh = document.createElement("span"); gh.className = "lgoobi"; l.append(gh); // Goobi IS the launcher icon
+    const txt = document.createElement("span"); txt.className = "ltext";
+    const waiting = threadQueue().people;
+    const l1 = document.createElement("span"); l1.className = "ll1";
+    l1.textContent = "Daily Five";
+    txt.append(l1);
+    const summary = paused ? "Paused" : waiting ? `${waiting} showed up` : "Your best bets";
+    if (summary) { const l2 = document.createElement("span"); l2.className = "ll2"; l2.textContent = summary; txt.append(l2); }
+    l.append(txt);
+    if (n && !waiting) { const avs = launcherAvatars(); if (avs) l.append(avs); } // overlapping faces of who to reply to
+    // Minimized controls stay useful with only the core analysis setup.
+    const ctl = document.createElement("span"); ctl.className = "lctl";
+    const pb = document.createElement("button"); pb.className = "lbtn";
+    pb.textContent = paused ? "▶" : "⏸";
+    pb.title = paused ? "Resume — start finding reply spots again" : "Pause — no scanning, surfacing, or API calls";
+    pb.setAttribute("aria-label", paused ? "Resume the copilot" : "Pause the copilot"); // icon glyphs read poorly in screen readers
+    pb.onclick = (e) => { e.stopPropagation(); setPaused(!paused); };
+    const sb = document.createElement("button"); sb.className = "lbtn"; sb.textContent = "↻";
+    sb.setAttribute("aria-label", "Scan this page for reply spots");
+    sb.disabled = paused;
+    sb.title = paused ? "Paused — resume to scan" : "Scan the posts on this page for worthwhile replies";
+    sb.onclick = (e) => { e.stopPropagation(); rescan(); };
+    ctl.append(pb, sb); l.append(ctl);
+    root.appendChild(l);
+    goobiDockHandle = mountGoobi(gh, { cell: 3 }); goobiDockHandle.setMood(mood);
+    return;
+  }
+  const d = document.createElement("div"); d.className = "d" + (dockView === "daily" || dockView === "comments" || dockView === "ideas" || dockView === "targets" ? " wide" : "");
+  const gstat = goobiStatus();
+  const gh = document.createElement("div"); gh.className = "dhgoobi"; gh.title = `${gstat.line} — tap Goobi to play`; gh.setAttribute("role", "button"); gh.tabIndex = 0; gh.setAttribute("aria-label", `${gstat.line}. Open Goobi's playground`); gh.onclick = () => togglePlay();
+  gh.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); togglePlay(); } };
+  const h = document.createElement("div"); h.className = "dh";
+  const t = document.createElement("div"); t.className = "dt";
+  const today = repliesToday();
+  const now = Date.now();
+  const commentQueue = threadQueue(now);
+  const startToday = new Date(now); startToday.setHours(0, 0, 0, 0);
+  const verifiedToday = replyVerificationSummary(replyLog.sent, startToday.getTime(), now);
+  const title = document.createElement("div"); title.className = "dtitle";
+  title.textContent = dockView === "daily" ? "Your best bets" : dockView === "replies" ? `${n} reply ${n === 1 ? "spot" : "spots"}` : dockView === "comments" ? "People who showed up for you" : dockView === "ideas" ? "Post ideas" : "Target accounts";
+  const sub = document.createElement("div"); sub.className = "dsub";
+  const cnt = document.createElement("span");
+  cnt.textContent = today > 0
+    ? `${verifiedToday.confirmed} verified${verifiedToday.pending ? ` · ${verifiedToday.pending} pending` : ""}`
+    : "0 today";
+  cnt.title = `${verifiedToday.confirmed} actual ${verifiedToday.confirmed === 1 ? "reply" : "replies"} matched through RapidAPI or manually confirmed today.${verifiedToday.pending ? ` ${verifiedToday.pending} older unverified ${verifiedToday.pending === 1 ? "record is" : "records are"} still awaiting a match.` : ""} Typing challenges do not count as replies until you confirm posting.`;
+  // Live pace chip — surfaces the account-safety status in the moment you're replying.
+  const stt = currentReplyPace(now);
+  const rhh = stt.repliesThisHour;
+  const PACE_COLOR: Record<string, string> = { healthy: "#6fcf7f", caution: "#e89a3c", easeoff: "#d6604a" };
+  const chip = document.createElement("span"); chip.className = "pace";
+  if (paused) { chip.textContent = "Paused"; chip.style.color = "#8c7d68"; chip.title = "The copilot is paused — no scanning, surfacing, or API calls."; }
+  else {
+    chip.style.color = PACE_COLOR[stt.level]; chip.textContent = stt.label;
+    chip.title = `${rhh} ${rhh === 1 ? "reply" : "replies"} recorded this hour · ${stt.pressure.toFixed(1)}/${REPLY_PACE_EASEOFF} adaptive pressure. Warm inbound/ongoing conversations count less, and activity fades after 15 minutes. This is Goobi's local heuristic—not an X limit.${stt.resetAt ? " The local baseline was manually reset; X activity and limits were not." : ""}`;
+  }
+  if (dockView === "comments") {
+    chip.style.color = commentQueue.untended ? "#6fcf7f" : "#8c7d68";
+    chip.textContent = commentQueue.untended ? "Warm first" : commentQueue.total ? "Check history" : "Caught up";
+    chip.title = "Recent replies and mentions, with one opening per person first.";
+    cnt.textContent = `${commentQueue.untended} open · ${commentQueue.total} recent`;
+    cnt.title = "Open excludes simple reactions and likely answered posts. Goobi only sees a sample of your activity.";
+  }
+  sub.append(chip, document.createTextNode(" · "), cnt);
+  if (dockView === "replies") {
+    sub.setAttribute("role", "button"); sub.tabIndex = 0; sub.setAttribute("aria-expanded", String(todayOpen));
+    sub.title += todayOpen ? " Hide today's goals and pace details." : " Show today's goals and pace details.";
+    sub.setAttribute("aria-label", `${chip.textContent}. ${cnt.textContent}. ${todayOpen ? "Hide" : "Show"} today's goals and pace details`);
+    sub.append(document.createTextNode(todayOpen ? " · Today ▴" : " · Today ▾"));
+    const toggleHealth = () => { todayOpen = !todayOpen; renderDock(); };
+    sub.onclick = toggleHealth; sub.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleHealth(); } };
+  }
+  t.append(title, sub);
+  const dhl = document.createElement("div"); dhl.className = "dhl"; dhl.append(gh, t); // Goobi sits left of the title
+
+  const acts = document.createElement("div"); acts.className = "da";
+  const kb = document.createElement("button"); kb.className = "iconb more"; kb.dataset.focusKey = "more-tools"; kb.textContent = "More tools"; kb.title = "More tools and settings"; kb.setAttribute("aria-label", "More tools and actions"); kb.setAttribute("aria-expanded", String(kebabOpen)); kb.setAttribute("aria-controls", "goobi-more-tools");
+  kb.onclick = () => { kebabOpen = !kebabOpen; renderDock(); if (kebabOpen) queueMicrotask(() => root.querySelector<HTMLButtonElement>(".kitem:not(:disabled)")?.focus()); };
+  acts.append(kb);
+  const x = document.createElement("button"); x.className = "iconb"; x.textContent = "–"; x.title = "Minimize"; x.setAttribute("aria-label", "Minimize the dock"); // collapses to the launcher pill — it minimizes, it doesn't close
+  x.onclick = () => { kebabOpen = false; if (dockPlayOpen) resetPlay(); dockOpen = false; renderDock(); };
+  acts.append(x);
+  h.append(dhl, acts);
+  d.append(h);
+
+  if (!paused && !dockPlayOpen && dockView === "replies") {
+    const discovery = document.createElement("div"); discovery.className = "discovery";
+    const quickActions = document.createElement("div"); quickActions.className = "quick-actions"; quickActions.setAttribute("role", "group"); quickActions.setAttribute("aria-label", "Reply queue actions");
+    const find = document.createElement("button"); find.className = "quick-action rescan"; find.textContent = "↻ Rescan"; find.dataset.focusKey = "rescan-page";
+    find.title = "Find worthwhile replies among the posts on this page. No X-data API key needed.";
+    find.setAttribute("aria-label", "Rescan this page for reply spots");
+    find.onclick = () => rescan();
+    const clear = document.createElement("button"); clear.className = "quick-action clear"; clear.textContent = "Clear queue"; clear.dataset.focusKey = "clear-reply-queue";
+    clear.title = "Remove the current reply spots from your queue"; clear.disabled = n === 0; clear.onclick = clearReplyQueue;
+    quickActions.append(find, clear); discovery.append(quickActions);
+    if (lastFreshReachRun) {
+      const receipt = document.createElement("details"); receipt.className = "fresh-receipt";
+      const lead = document.createElement("summary"); lead.textContent = lastFreshReachRun.state === "searching" ? "Fresh reach search in progress" : lastFreshReachRun.state === "failed" ? "Fresh reach search paused · details" : `Fresh reach · ${lastFreshReachRun.added} recommended · details`;
+      const detail = document.createElement("span");
+      detail.textContent = lastFreshReachRun.state === "searching"
+        ? " · building the account pool and checking fresh originals"
+        : lastFreshReachRun.state === "failed"
+          ? ` · API ${lastFreshReachRun.providerCalls} live ${lastFreshReachRun.providerCalls === 1 ? "call" : "calls"}${lastFreshReachRun.cacheHits ? ` + ${lastFreshReachRun.cacheHits} cache ${lastFreshReachRun.cacheHits === 1 ? "hit" : "hits"}` : ""} · ${lastFreshReachRun.note || "the search did not complete"}`
+          : ` · API ${lastFreshReachRun.providerCalls} live ${lastFreshReachRun.providerCalls === 1 ? "call" : "calls"}${lastFreshReachRun.cacheHits ? ` + ${lastFreshReachRun.cacheHits} cache ${lastFreshReachRun.cacheHits === 1 ? "hit" : "hits"}` : ""} · accounts ${lastFreshReachRun.accountsChecked}/${lastFreshReachRun.accountsSelected} returned${lastFreshReachRun.accountFailures ? ` (${lastFreshReachRun.accountFailures} failed)` : ""}${lastFreshReachRun.massiveChecked ? ` · ${lastFreshReachRun.massiveChecked} massive${lastFreshReachRun.watchlistChecked ? `, ${lastFreshReachRun.watchlistChecked} pinned` : ""}${lastFreshReachRun.shortlistChecked ? `, ${lastFreshReachRun.shortlistChecked} winner` : ""}` : ""} · reviewed ${lastFreshReachRun.originals} unique originals (${lastFreshReachRun.latestOriginals} Latest + ${lastFreshReachRun.directOriginals} direct before dedupe) · ${lastFreshReachRun.eligible} passed live gate${lastFreshReachRun.breakoutCandidates ? ` (${lastFreshReachRun.breakoutCandidates} breakout)` : ""}${lastFreshReachRun.majorCandidates ? ` (${lastFreshReachRun.majorCandidates} major + early)` : ""} · ${lastFreshReachRun.contentScored} content-scored · ${lastFreshReachRun.added} recommended${lastFreshReachRun.addedBreakouts ? ` (${lastFreshReachRun.addedBreakouts} breakout)` : ""}${lastFreshReachRun.addedMajor ? ` (${lastFreshReachRun.addedMajor} major)` : ""}${lastFreshReachRun.bestOpening ? ` · top ${freshReachOpeningBand(lastFreshReachRun.bestOpening)}` : ""} · radar ${lastFreshReachRun.radarSize}${lastFreshReachRun.accountsDiscovered ? ` (+${lastFreshReachRun.accountsDiscovered})` : ""}${lastFreshReachRun.massiveSaved ? `, ${lastFreshReachRun.massiveSaved} massive` : ""}${lastFreshReachRun.budgetLimited ? " · budget limited" : ""}${lastFreshReachRun.note ? ` · ${lastFreshReachRun.note}` : ""}`;
+      receipt.append(lead, detail); discovery.append(receipt);
+    }
+    d.append(discovery);
+  }
+
+  // One dominant workspace switcher sits directly under the header. Everything
+  // else is contextual to the selected workspace.
+  const modes = document.createElement("div"); modes.className = "modes"; modes.setAttribute("role", "tablist"); modes.setAttribute("aria-label", "Goobi workspace");
+  const mkMode = (id: DockView, label: string, count?: number) => {
+    const selected = dockView === id;
+    const b = document.createElement("button"); b.className = "mode" + (selected ? " on" : "");
+    const l = document.createElement("span"); l.textContent = label; b.append(l);
+    if (count != null && count > 0) { const badge = document.createElement("span"); badge.className = "mode-count"; badge.textContent = String(count); b.append(badge); }
+    b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(selected));
+    b.onclick = () => { if (dockView !== id) { dockView = id; relationshipsOpen = false; replyToolsOpen = false; renderDock(); } };
+    return b;
+  };
+  const secondaryView = dockView !== "daily" && dockView !== "replies" && dockView !== "comments";
+  modes.append(mkMode("daily", "Daily Five"), mkMode("replies", "Replies", n), mkMode("comments", "Showed up", commentQueue.untended));
+  if (secondaryView) {
+    const labels: Partial<Record<DockView, string>> = { ideas: "Post ideas", targets: "Target accounts" };
+    modes.append(mkMode(dockView, labels[dockView] || "More tools"));
+  }
+  d.append(modes);
+
+  // Today strip — the same data the old six-line stack showed, TIERED so it stops burying the work
+  // queue: one compact summary row (momentum bar + state + today's facts), ONE "next best move"
+  // coach line, and the full detail (cue / shape / activity dots / callout, tooltips intact) behind
+  // a caret. The coach slot has a deterministic priority and SAFETY ALWAYS WINS it — at ease-off or
+  // caution the safety message owns the line, so the honesty keystone is front and center even
+  // collapsed (the pace chip + red state label agree with it, same stt).
+  if (dockView === "replies" && todayOpen) {
+    const postProgress = Math.max(postedToday(), ownStats !== undefined ? ownViewsToday().posts : 0);
+    d.append(dailyGoalTracker({ replies: verifiedToday.confirmed + verifiedToday.pending, posts: postProgress }));
+    const lastReply = replyLog.times.length ? Math.max(...replyLog.times) : 0;
+    const lastPost = ideaQueue.reduce((mx, i) => (i.postedAt && i.postedAt > mx ? i.postedAt : mx), 0);
+    const lastAt = Math.max(lastReply, lastPost);
+    const m = computeMomentum({
+      repliesToday: repliesToday(), postedToday: postedToday(), replyStreak: replyStreak(),
+      minsSinceLast: lastAt ? (Date.now() - lastAt) / 60000 : 9999, repLevel: stt.level,
+    });
+    const ds = dailyShape({ repliesToday: repliesToday(), postedToday: postedToday(), repLevel: stt.level });
+    const dsTitle = "The shape we coach for a growth day: replies to earn reach, plus a spaced original to convert profile clicks into follows. That chain is a prior, not proven — the measured loop is checking whether it works on YOUR account. Same-load posts may attenuate each other, so space originals.";
+    const postsByDay: Record<string, number> = {};
+    for (const [k, sn] of Object.entries(learn.snaps)) postsByDay[k] = sn.posts;
+    const cells = activityCells(replyLog.daily, postsByDay, Date.now(), dayKey, 14);
+    const ch = chain(cells);
+    let postsThisWeek = 0; for (const c of cells.slice(-7)) postsThisWeek += c.posts;
+    const co = pickCallout({ easeoff: stt.level === "easeoff", trend: accountTrend(learn.snaps, Date.now())?.state ?? null, chainDays: ch.current, repliesToday: repliesToday(), postsThisWeek, freeTier: premiumTier === "free" });
+    const coText = (co.kind === "measured" ? "✓ " : "✦ ") + co.text;
+    const coTitle = co.why + (co.kind === "measured" ? " — measured on your own data." : " — an algo prior (directional; experiments can vary).");
+    const chainTitle = `Consecutive days with a Goobi reply or a shipped post (best in this window: ${ch.best}). Measured activity. X has no literal streak bonus — consistency pays through repeat engagement (affinity) and account reputation, which is exactly what a gap decays.`;
+
+    const mom = document.createElement("div"); mom.className = "mom";
+
+    // Row 1 — summary: [mini bar][state] · posts/views · chain … caret. Click/Enter toggles detail.
+    const sum = document.createElement("div"); sum.className = "mom-sum";
+    sum.setAttribute("role", "button"); sum.tabIndex = 0;
+    sum.setAttribute("aria-expanded", String(todayOpen));
+    sum.title = todayOpen ? "Hide today's detail" : "Show today's detail — momentum cue, daily shape, 14-day activity, and the algo callout";
+    const toggleToday = () => { todayOpen = !todayOpen; renderDock(); };
+    sum.onclick = toggleToday;
+    sum.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggleToday(); } };
+    const bar = document.createElement("div"); bar.className = "mom-bar"; // full-width progress bar spanning the strip
+    const fill = document.createElement("div"); fill.className = "mom-fill"; fill.style.width = m.score + "%"; fill.style.background = m.color;
+    if (m.state === "peak") fill.style.boxShadow = `0 0 8px ${m.color}`;
+    bar.append(fill);
+    const lbl = document.createElement("span"); lbl.className = "mom-label"; lbl.textContent = m.label; lbl.style.color = m.color;
+    const bits = document.createElement("span"); bits.className = "mom-bits";
+    if (ownStats !== undefined) {
+      const v = ownViewsToday();
+      const stat = document.createElement("span");
+      stat.textContent = "· " + (v.posts ? `${v.posts} post${v.posts === 1 ? "" : "s"}${v.hasViews ? ` · ${fmtCount(v.views)} views` : ""}` : "no posts yet");
+      stat.title = "X-reported views on the posts you've shipped today, pulled from the X-data API. Refreshed on dock open (~hourly), not live.";
+      bits.append(stat);
+    }
+    const chainEl = document.createElement("span");
+    chainEl.textContent = "· " + (stt.level === "easeoff" ? `⏸ ${ch.current}d chain` : ch.current >= 2 ? `🔥 ${ch.current}d chain` : ch.current === 1 ? "1 active day" : "start a chain");
+    chainEl.title = chainTitle;
+    bits.append(chainEl);
+    const car = document.createElement("span"); car.className = "mom-car"; car.textContent = todayOpen ? "▾" : "▸";
+    const meta = document.createElement("div"); meta.className = "mom-meta"; meta.append(lbl, bits, car); // label + facts sit BELOW the full-width bar
+    sum.append(bar, meta);
+    mom.append(sum);
+    // The epistemic key, always visible (the ✓/✦ convention was hover-only — the whole honesty
+    // thesis was invisible). One muted line, zero layout cost.
+    const legend = document.createElement("div");
+    legend.textContent = "✓ measured on your data · ✦ algo prior";
+    legend.title = "Every number and coach line carries one of these: ✓ = computed from your own logged replies/outcomes; ✦ = a directional prior from X's open-sourced ranking code (settings and experiments can vary).";
+    Object.assign(legend.style, { font: "500 9.5px -apple-system, system-ui, sans-serif", color: "#a89a85", margin: "2px 2px 0", letterSpacing: ".02em" } as Partial<CSSStyleDeclaration>);
+    mom.append(legend);
+
+    // Row 2 — the ONE coach line. Priority: safety (ease-off callout / caution cue) → daily shape
+    // (the actionable next move) → the algo/measured callout. Never empty; a bare affirmation only
+    // when nothing actionable exists.
+    let coachSrc: "callout" | "cue" | "shape";
+    const coach = document.createElement("div"); coach.className = "mom-coach";
+    if (stt.level === "easeoff") { coachSrc = "callout"; coach.textContent = coText; coach.title = coTitle; coach.classList.add("warn"); }
+    else if (stt.level === "caution") { coachSrc = "cue"; coach.textContent = m.cue; coach.classList.add("amber"); }
+    else if (ds) { coachSrc = "shape"; coach.textContent = "◆ " + ds.text; coach.title = dsTitle; }
+    else { coachSrc = "callout"; coach.textContent = coText; coach.title = coTitle; }
+    mom.append(coach);
+
+    // Expanded detail — everything the strip used to stack (minus the line already in the coach
+    // slot): momentum cue, daily shape, the 14-day dots + full chain, and the callout. Every
+    // dot/number stays measured and every tooltip keeps its evidence class (honesty intact).
+    if (todayOpen) {
+      const det = document.createElement("div"); det.className = "mom-detail";
+      if (coachSrc !== "cue") { const cue = document.createElement("div"); cue.className = "mom-cue"; cue.textContent = m.cue; det.append(cue); }
+      if (ds && coachSrc !== "shape") { const dl = document.createElement("div"); dl.className = "mom-cue"; dl.textContent = "◆ " + ds.text; dl.title = dsTitle; det.append(dl); }
+      const shades = ["rgba(214,154,92,.15)", "rgba(232,154,60,.4)", "rgba(232,154,60,.7)", "#e89a3c"];
+      const row = document.createElement("div"); row.style.cssText = "display:flex;align-items:center;gap:8px;margin-top:7px";
+      const dots = document.createElement("div"); dots.style.cssText = "display:flex;gap:3px;align-items:center"; dots.setAttribute("aria-hidden", "true"); // decorative — the chain label + per-dot titles carry the data
+      cells.forEach((c, i) => {
+        const dot = document.createElement("span");
+        dot.style.cssText = `width:7px;height:7px;border-radius:2px;background:${shades[c.intensity]}` + (i === cells.length - 1 ? ";box-shadow:0 0 0 1px rgba(232,154,60,.5)" : "");
+        dot.title = `${c.day} — ${c.replies} ${c.replies === 1 ? "reply" : "replies"} · ${c.posts} ${c.posts === 1 ? "post" : "posts"} (measured: sent through Goobi)`;
+        dots.append(dot);
+      });
+      const chainFull = document.createElement("span");
+      chainFull.style.cssText = "font:600 11px -apple-system,system-ui,sans-serif;color:#8c7d68;white-space:nowrap";
+      chainFull.textContent = stt.level === "easeoff" ? `⏸ ${ch.current}-day chain` : ch.current >= 2 ? `🔥 ${ch.current}-day chain` : ch.current === 1 ? "1 active day" : "start a chain";
+      chainFull.title = chainTitle;
+      row.append(dots, chainFull);
+      det.append(row);
+      if (coachSrc !== "callout") { const coEl = document.createElement("div"); coEl.className = "mom-cue"; coEl.textContent = coText; coEl.title = coTitle; det.append(coEl); }
+      mom.append(det);
+    }
+    d.append(mom);
+  }
+
+  // ⋮ overflow menu + click-away backdrop.
+  if (kebabOpen) {
+    const back = document.createElement("div"); back.className = "kback"; back.onclick = () => { kebabOpen = false; renderDock(); };
+    const menu = document.createElement("div"); menu.className = "kmenu"; menu.id = "goobi-more-tools"; menu.setAttribute("role", "region"); menu.setAttribute("aria-label", "More tools");
+    menu.onkeydown = (e) => { if (e.key === "Escape") { e.preventDefault(); kebabOpen = false; renderDock(); root.querySelector<HTMLButtonElement>(".iconb.more")?.focus(); } };
+    const item = (label: string, fn: () => void, disabled = false) => {
+      const b = document.createElement("button"); b.className = "kitem"; b.dataset.focusKey = `tool-${label}`; b.textContent = label; b.disabled = disabled;
+      b.onclick = () => { kebabOpen = false; renderDock(); fn(); };
+      menu.append(b);
+    };
+    const section = (label: string) => { const el = document.createElement("div"); el.className = "klabel"; el.textContent = label; menu.append(el); };
+    const openView = (view: DockView) => { dockView = view; relationshipsOpen = false; replyToolsOpen = false; renderDock(); };
+    section("Workspaces");
+    item("Post ideas", () => openView("ideas"));
+    item("Target accounts", () => openView("targets"));
+    section("Optional search · X-data API");
+    item(findingSpots ? "Searching…" : "Search my niche", () => void findSpots(), paused || findingSpots || !xNiche.trim());
+    item("Fresh reach", () => void findSpots("fresh-reach"), paused || findingSpots || !xNiche.trim() || !myFollowers);
+    section("Controls");
+    item(paused ? "▶ Resume" : "⏸ Pause", () => setPaused(!paused));
+    item("Reset panel layout", resetOverlayLayout);
+    item("Settings", () => { void send({ type: "OPEN_SIDE_PANEL" }); });
+    if (dockView === "replies" && (stt.repliesThisHour > 0 || stt.resetAt)) item("↺ Reset local pace meter", resetReplyPace);
+    if (n) item("Clear reply queue", clearReplyQueue);
+    d.append(back, menu);
+  }
+
+  if (paused) {
+    const p = document.createElement("div"); p.className = "paused";
+    const pt = document.createElement("div"); pt.className = "pttl"; pt.textContent = "⏸ Paused";
+    const pp = document.createElement("div"); pp.className = "pcopy"; pp.textContent = "The copilot is quiet — no scanning, no surfacing, no API calls. Take your break; your posts come back when you resume.";
+    const rb = document.createElement("button"); rb.className = "draftb"; rb.style.width = "auto"; rb.style.padding = "9px 22px"; rb.textContent = "Resume"; rb.onclick = () => setPaused(false);
+    p.append(pt, pp, rb);
+    d.append(p);
+    root.appendChild(overlayFrame(d, "dock"));
+    goobiDockHandle = mountGoobi(gh, { cell: 3 }); goobiDockHandle.setMood("sleeping"); // resting while paused
+    return;
+  }
+
+  // Goobi's playground — tap him to expand it in place of the post list.
+  if (dockPlayOpen) {
+    const play = buildPlay();
+    d.append(play);
+    root.appendChild(overlayFrame(d, "dock"));
+    goobiDockHandle = mountGoobi(gh, { cell: 3 }); goobiDockHandle.setMood(gstat.mood);
+    const stage = play.querySelector<HTMLElement>(".dpg-stage");
+    if (stage) { goobiPlayHandle?.destroy(); goobiPlayHandle = mountGoobi(stage, { cell: 4, playful: true }); goobiPlayHandle.setMood(playReady() ? "cheer" : "idle"); }
+    syncPlay();
+    return;
+  }
+
+  if (dockView === "daily" || dockView === "comments") {
+    d.append(dockView === "daily" ? buildDailyFive(dailyFive.view()) : buildComments(commentQueue));
+    root.appendChild(overlayFrame(d, "dock"));
+    goobiDockHandle = mountGoobi(gh, { cell: 3 }); goobiDockHandle.setMood(gstat.mood);
+    return;
+  }
+
+  if (dockView === "ideas") {
+    d.append(buildIdeas());
+    root.appendChild(overlayFrame(d, "dock"));
+    goobiDockHandle = mountGoobi(gh, { cell: 3 }); goobiDockHandle.setMood(gstat.mood);
+    mountIdeasGoobi(); // dance while ideas generate (after the dock is in the DOM)
+    return;
+  }
+  if (dockView === "targets") {
+    d.append(buildTargets());
+    root.appendChild(overlayFrame(d, "dock"));
+    goobiDockHandle = mountGoobi(gh, { cell: 3 }); goobiDockHandle.setMood(gstat.mood);
+    return;
+  }
+  // Relationship drill-in replaces the queue and its tools instead of competing with them.
+  if (relationshipsOpen) {
+    renderRelationshipTabs(d);
+    root.appendChild(overlayFrame(d, "dock"));
+    goobiDockHandle = mountGoobi(gh, { cell: 3 }); goobiDockHandle.setMood(gstat.mood);
+    return;
+  }
+
+  // Contextual reply tools: the queue gets the space; sort/filter expand only on request.
+  const toolrow = document.createElement("div"); toolrow.className = "reply-tools";
+  const toolLabel = document.createElement("span"); toolLabel.className = "reply-tools-label"; toolLabel.textContent = n ? "Reply queue" : "Watching for reply spots";
+  const toolButton = document.createElement("button"); toolButton.className = "reply-tools-btn";
+  const sortNames: Record<DockSort, string> = { best: "Best fit", recent: "Recent", reach: "Reach opportunity", easy: "Easy replies" };
+  toolButton.textContent = `${sortNames[dockSort]}${dockFilter ? " · filtered" : ""} ${replyToolsOpen ? "▴" : "▾"}`;
+  toolButton.setAttribute("aria-expanded", String(replyToolsOpen));
+  toolButton.onclick = () => { replyToolsOpen = !replyToolsOpen; renderDock(); };
+  toolrow.append(toolLabel, toolButton); d.append(toolrow);
+
+  const tabs = document.createElement("div"); tabs.className = "tabs"; tabs.setAttribute("role", "tablist"); tabs.setAttribute("aria-label", "Sort reply spots");
+  const TABS: { id: DockSort; label: string; title: string }[] = [
+    { id: "best", label: "Best", title: "Best reply-fit first" },
+    { id: "recent", label: "Recent", title: "Newest posts first" },
+    { id: "reach", label: "Reach", title: "Best observed reach opening first—not simply the biggest account" },
+    { id: "easy", label: "Easy replies", title: "Short, answerable posts you can reply to fast and early" },
+  ];
+  for (const td of TABS) {
+    const tb2 = document.createElement("button"); tb2.className = "tab" + (dockSort === td.id ? " on" : ""); tb2.textContent = td.label; tb2.title = td.title;
+    tb2.setAttribute("role", "tab"); tb2.setAttribute("aria-selected", String(dockSort === td.id));
+    tb2.onclick = () => { if (dockSort !== td.id) { dockSort = td.id; renderDock(); } };
+    tabs.append(tb2);
+  }
+  const f = document.createElement("input"); f.className = "df"; f.placeholder = "Search these reply spots…"; f.setAttribute("aria-label", "Search reply spots"); f.value = dockFilter;
+  const list = document.createElement("div"); list.className = "dl";
+  f.oninput = () => { dockFilter = f.value; renderList(list); };
+  if (replyToolsOpen) d.append(tabs, f);
+  d.append(list);
+  renderRelationshipTabs(d); // collapsed summary after the work queue
+
+  root.appendChild(overlayFrame(d, "dock"));
+  renderList(list);
+  goobiDockHandle = mountGoobi(gh, { cell: 3 }); goobiDockHandle.setMood(gstat.mood); // Goobi lives at the top, mood-driven
+}
+
+/* ---------- dev-only learning-data export (for the offline backtest) ---------- */
+
+/** Snapshot the learning data + a size summary. `settledN` (outcomes frozen at
+ *  SETTLE_DAYS) is the honest power check — how many replies have a FINAL measured
+ *  outcome the backtest can trust. `measuredN` includes still-provisional ones. */
+function buildLearnExport(): unknown {
+  const sent = replyLog.sent || [];
+  const measuredN = sent.filter((r) => r.outcome && (r.outcome.likes != null || r.outcome.replies != null)).length;
+  const settledN = sent.filter((r) => r.outcome?.frozen).length;
+  return { replyLog, learn, meta: { exportedAt: Date.now(), handle: learn?.handle || selfHandle || "", n: sent.length, measuredN, settledN } };
+}
+
+/** Expose window.__goobiExport() when the debug flag is on (dev only). Returns the
+ *  data object (so DevTools `copy(__goobiExport())` works), also writes it to the
+ *  clipboard and logs the JSON string as a fallback copy path. No product effect. */
+function installDebugHook(): void {
+  const w = window as unknown as { __goobiExport?: () => unknown };
+  if (!debugOn) { try { delete w.__goobiExport; } catch { /* ignore */ } return; }
+  w.__goobiExport = () => {
+    const data = buildLearnExport();
+    const json = JSON.stringify(data);
+    const m = (data as { meta: { n: number; measuredN: number; settledN: number } }).meta;
+    try { void navigator.clipboard.writeText(json).then(() => toast("Learning data copied to clipboard."), () => { /* no gesture — use the logged string */ }); } catch { /* ignore */ }
+    console.log(`[goobi] learning export — n=${m.n} measured=${m.measuredN} settled=${m.settledN}. copy(__goobiExport()) to copy, or grab the string:\n`, json);
+    return data;
+  };
+  console.log("[goobi] debug on — run __goobiExport() in THIS console (content-script context) to dump learning data for the backtest.");
+}
+
+/* ---------- boot + SPA route handling ---------- */
+
+async function boot() {
+  const gate = await chrome.storage.local.get([CONFIG.X_DATA_CONSENT_KEY, CONFIG.ANTHROPIC_KEY_KEY, CONFIG.X_COPILOT_KEY]);
+  let xDataConsent = gate[CONFIG.X_DATA_CONSENT_KEY] === "v1";
+  const savedKey = gate[CONFIG.ANTHROPIC_KEY_KEY];
+  let hasAnthropicKey = typeof savedKey === "string" && !!savedKey.trim();
+  let requestedOn = gate[CONFIG.X_COPILOT_KEY] === undefined || gate[CONFIG.X_COPILOT_KEY] === true;
+  if (!requestedOn || !xDataConsent || !hasAnthropicKey) { watchSetupGate(); return; }
+  await loadOverlaySizes();
+  enabled = true;
+  paused = (await getLocal(CONFIG.X_PAUSED_KEY)) === true; // default not paused
+  dailyDataAvailable = Boolean(await getLocal(CONFIG.TWTTR_KEY_KEY));
+  twttrUnconfigured = !dailyDataAvailable;
+  const storedProducts = await getLocal(CONFIG.X_PRODUCTS_KEY);
+  xProducts = Array.isArray(storedProducts) ? (storedProducts as ProductItem[]) : [];
+  legacyProduct = ((await getLocal(CONFIG.X_PRODUCT_KEY)) as string) || "";
+  xDefaultAngle = ((await getLocal(CONFIG.X_DEFAULT_ANGLE_KEY)) as string) || "";
+  xDefaultProduct = ((await getLocal(CONFIG.X_DEFAULT_PRODUCT_KEY)) as string) || "";
+  communitySparkOn = (await getLocal(CONFIG.X_COMMUNITY_SPARK_KEY)) !== false; // absent = ON; an explicit false survives reloads
+  editLearningOn = (await getLocal(CONFIG.X_EDIT_LEARNING_KEY)) !== false;
+  learnLoopOn = (await getLocal(CONFIG.X_LEARN_LOOP_KEY)) === true; // default OFF — enable only after the real-data backtest validates the learned signal
+  debugOn = (await getLocal(CONFIG.X_DEBUG_KEY)) === true;
+  installDebugHook(); // dev-only window.__goobiExport() when debugOn (no-op otherwise)
+  xNiche = ((await getLocal(CONFIG.X_NICHE_KEY)) as string) || "";
+  dailyGoals = normalizeDailyGoals(await getLocal(CONFIG.X_DAILY_GOALS_KEY));
+  premiumTier = ((await getLocal(CONFIG.X_PREMIUM_KEY)) as string) || "";
+  profileState = (await getLocal(CONFIG.X_PROFILE_KEY)) as ProfileState | undefined;
+  myFollowers = Number(await getLocal(CONFIG.X_MY_FOLLOWERS_KEY)) || 0;
+  paceResetAt = Number(await getLocal(CONFIG.X_PACE_RESET_KEY)) || 0;
+  const ownHandle = await myHandle();
+  const replyOwner = normalizeWatchHandle(ownHandle || getSelf());
+  const storedLog = await getLocal(CONFIG.X_REPLY_LOG_KEY);
+  hydrateReplyLog(storedLog, replyOwner);
+  goobiLastSeen = (await getLocal(CONFIG.X_GOOBI_SEEN_KEY)) as number || 0;
+  if (goobiLastSeen && Date.now() - goobiLastSeen >= 2 * DAY_MS) goobiWelcomeBack = true; // away a while → he missed you
+  const storedFed = await getLocal(CONFIG.X_GOOBI_FED_KEY); // what Goobi has eaten, across sessions
+  if (storedFed && typeof storedFed === "object") {
+    const f = storedFed as { ids?: string[]; total?: number };
+    (f.ids || []).forEach((id) => fedEver.add(id));
+    fedTotal = Number(f.total) || fedEver.size;
+  }
+  const storedIdeas = await getLocal(CONFIG.X_IDEAS_KEY); // the post-ideas drafts queue
+  if (Array.isArray(storedIdeas)) ideaQueue = (storedIdeas as IdeaRecord[]).filter((r) => r && r.id && typeof r.text === "string");
+  const storedOwn = await getLocal(CONFIG.X_MY_POSTS_KEY) as OwnPostsCache | undefined; // seed the views stat from cache (no fetch on boot — that happens on dock-open, to save budget)
+  if (storedOwn?.stats && normalizeWatchHandle(storedOwn.handle || "") === replyOwner) { ownStats = storedOwn.stats; reconcileIdeasWithOwnPosts(); }
+  const storedLearn = await getLocal(CONFIG.X_LEARN_STATS_KEY) as LearnStore | undefined; // engagement learning store (own-post trend + scan gates)
+  if (storedLearn?.handle && normalizeWatchHandle(storedLearn.handle) === replyOwner) learn = storedLearn;
+  legacyInboundOwner = normalizeWatchHandle(storedLearn?.handle || (storedLog as Partial<ReplyLog> | undefined)?.ownerHandle || replyOwner);
+  hydrateInbound(await getLocal(CONFIG.X_SUPPORTERS_KEY)); // who engages with me (reciprocity)
+  relationshipMemory = pruneRelationshipMemory(await getLocal(CONFIG.X_RELATIONSHIP_MEMORY_KEY) as RelationshipMemoryStore | undefined, Date.now());
+  foldRelationshipMemory(); // backfill any exact joins already present in the two older stores
+  hydrateThreadsDone(await getLocal(CONFIG.X_THREADS_DONE_KEY)); // threads I've marked done
+  { // cross-session coverage caches (public author data + niche-stamped heavy hitters), TTL-pruned on load
+    const now = Date.now();
+    opportunityMetrics = pruneOpportunityMetrics((await getLocal(CONFIG.X_OPPORTUNITY_METRICS_KEY)) as OpportunityMetricStore | undefined, now);
+    const storedR = (await getLocal(CONFIG.X_AUTHOR_REACH_KEY)) as Record<string, { followers?: number; following?: number; bio?: string; at: number }> | undefined;
+    for (const [k, v] of Object.entries(storedR ?? {})) if (v?.at && now - v.at < AUTHOR_REACH_TTL_MS && !authorReach.has(k)) authorReach.set(k, v);
+    const storedH = (await getLocal(CONFIG.X_HEAVY_HITTERS_KEY)) as HeavyHitterStore | undefined;
+    const reachOwner = normalizeWatchHandle(ownHandle || getSelf());
+    if (reachOwner && storedH?.ownerHandle === reachOwner && storedH.niche === xNiche.trim()) {
+      for (const [k, v] of Object.entries(storedH.entries ?? {})) if (v?.at && now - v.at < HEAVY_HITTER_TTL_MS && !heavyHitters.has(k)) heavyHitters.set(k, v);
+    }
+    syncFreshReachShortlistIntoRadar();
+  }
+  freshReachWatchStore = normalizeFreshReachWatchStore(await getLocal(CONFIG.X_FRESH_REACH_WATCHLIST_KEY), ownHandle || getSelf());
+  const storedTargets = await getLocal(CONFIG.X_TARGETS_KEY) as TargetStore | undefined; // big-account target list
+  if (storedTargets && Array.isArray(storedTargets.targets) && (!storedTargets.handle || !ownHandle || storedTargets.handle === ownHandle)) targetStore = { ...storedTargets, handle: ownHandle || storedTargets.handle };
+  else if (ownHandle) targetStore = freshStore(ownHandle); // a different account's list — don't bleed it across users
+  void loadFavicons();
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    if ([CONFIG.X_DATA_CONSENT_KEY, CONFIG.X_COPILOT_KEY, CONFIG.ANTHROPIC_KEY_KEY, CONFIG.X_MY_HANDLE_KEY,
+      CONFIG.TWTTR_KEY_KEY, CONFIG.X_PAUSED_KEY, CONFIG.X_NICHE_KEY, CONFIG.ANALYSIS_PROVIDER_KEY,
+      CONFIG.JEV_ANALYSIS_CONSENT_KEY, CONFIG.TYPESAFE_KEY_KEY].some(key => changes[key])) dailyFive.reset();
+    dailyFive.sync(changes);
+    if (changes[CONFIG.X_DATA_CONSENT_KEY]) xDataConsent = changes[CONFIG.X_DATA_CONSENT_KEY].newValue === "v1";
+    if (changes[CONFIG.ANTHROPIC_KEY_KEY]) hasAnthropicKey = typeof changes[CONFIG.ANTHROPIC_KEY_KEY].newValue === "string" && !!changes[CONFIG.ANTHROPIC_KEY_KEY].newValue.trim();
+    if (changes[CONFIG.X_COPILOT_KEY]) requestedOn = changes[CONFIG.X_COPILOT_KEY].newValue === undefined || changes[CONFIG.X_COPILOT_KEY].newValue === true;
+    if (pendingManualReply && (changes[CONFIG.X_MY_HANDLE_KEY]
+      || (changes[CONFIG.X_PAUSED_KEY] && changes[CONFIG.X_PAUSED_KEY].newValue === true)
+      || (changes[CONFIG.X_DATA_CONSENT_KEY] && !xDataConsent)
+      || (changes[CONFIG.ANTHROPIC_KEY_KEY] && !hasAnthropicKey)
+      || (changes[CONFIG.X_COPILOT_KEY] && !requestedOn))) cancelPendingManualReply();
+    if (changes[CONFIG.X_DATA_CONSENT_KEY] || changes[CONFIG.ANTHROPIC_KEY_KEY] || changes[CONFIG.X_COPILOT_KEY]) {
+      enabled = canUseXBroker(xDataConsent ? "v1" : undefined, requestedOn, hasAnthropicKey ? "configured" : "");
+      resetFeedScores(); dismissPanel(); targetDrafts.clear();
+      noKeyNotified = false;
+      if (!enabled) {
+        opps.clear();
+        dockHost?.remove(); dockHost = null; dockRoot = null;
+      } else {
+        renderDock(); requestScan();
+      }
+    }
+    if ([CONFIG.X_VOICE_KEY, CONFIG.X_SOUL_KEY, CONFIG.X_NICHE_KEY, CONFIG.X_PRODUCTS_KEY, CONFIG.X_PRODUCT_KEY, CONFIG.X_MY_HANDLE_KEY, CONFIG.X_MY_POSTS_KEY, CONFIG.X_REPLY_VOICE_KEY, CONFIG.X_EDIT_LEARNING_KEY].some((key) => changes[key])) {
+      scoreGeneration++; dismissPanel(); targetDrafts.clear();
+    }
+
+    if ([CONFIG.ANALYSIS_PROVIDER_KEY, CONFIG.JEV_ANALYSIS_CONSENT_KEY, CONFIG.TYPESAFE_KEY_KEY].some(key => changes[key])) {
+      resetFeedScores(); opps.clear(); dismissPanel(); targetDrafts.clear(); scoreCalls = 0; scanCapNotified = false;
+      renderDock(); if (enabled && !paused) requestScan();
+    }
+    if (changes[CONFIG.X_PRODUCTS_KEY]) { xProducts = (changes[CONFIG.X_PRODUCTS_KEY].newValue as ProductItem[]) || []; void loadFavicons(); renderDock(); }
+    if (changes[CONFIG.X_PRODUCT_KEY]) legacyProduct = (changes[CONFIG.X_PRODUCT_KEY].newValue as string) || "";
+    if (changes[CONFIG.X_DEFAULT_ANGLE_KEY]) xDefaultAngle = (changes[CONFIG.X_DEFAULT_ANGLE_KEY].newValue as string) || "";
+    if (changes[CONFIG.X_DEFAULT_PRODUCT_KEY]) xDefaultProduct = (changes[CONFIG.X_DEFAULT_PRODUCT_KEY].newValue as string) || "";
+    if (changes[CONFIG.X_COMMUNITY_SPARK_KEY]) communitySparkOn = changes[CONFIG.X_COMMUNITY_SPARK_KEY].newValue !== false;
+    if (changes[CONFIG.X_DAILY_GOALS_KEY]) { dailyGoals = normalizeDailyGoals(changes[CONFIG.X_DAILY_GOALS_KEY].newValue); renderDock(); }
+    if (changes[CONFIG.X_EDIT_LEARNING_KEY]) {
+      editLearningOn = changes[CONFIG.X_EDIT_LEARNING_KEY].newValue !== false;
+      if (!editLearningOn && pendingManualReply) pendingManualReply.before = undefined;
+    }
+    if (changes[CONFIG.X_LEARN_LOOP_KEY]) { learnLoopOn = changes[CONFIG.X_LEARN_LOOP_KEY].newValue === true; invalidateLearnedMults(); renderDock(); } // flip the loop live (no reload), and re-rank the dock under the new weighting
+    if (changes[CONFIG.X_DEBUG_KEY]) { debugOn = changes[CONFIG.X_DEBUG_KEY].newValue === true; installDebugHook(); }
+    if (changes[CONFIG.X_PREMIUM_KEY]) premiumTier = (changes[CONFIG.X_PREMIUM_KEY].newValue as string) || "";
+    if (changes[CONFIG.X_PROFILE_KEY]) {
+      profileState = changes[CONFIG.X_PROFILE_KEY].newValue as ProfileState | undefined;
+      refreshInboundScopes();
+      if (!dockInputFocused()) renderDock();
+    }
+    if (changes[CONFIG.X_NICHE_KEY]) {
+      xNiche = (changes[CONFIG.X_NICHE_KEY].newValue as string) || "";
+      resetFreshReachRadar(); // the radar is tied to the active scoring context; re-discover when that context changes
+      syncFreshReachShortlistIntoRadar(); // measured winners survive a niche change; every new post is still content-gated against the new niche
+    }
+    if (changes[CONFIG.X_NICHE_KEY] || changes[CONFIG.X_PRODUCTS_KEY]) {
+      resetFeedScores();
+      requestScan();
+    }
+    if (changes[CONFIG.X_HEAVY_HITTERS_KEY]) {
+      const incoming = changes[CONFIG.X_HEAVY_HITTERS_KEY].newValue as HeavyHitterStore | undefined;
+      // Repair overlapping writes from multiple x.com tabs. Each tab adopts the monotonic union,
+      // then the debounced read-merge-write persistence makes that union durable.
+      void myHandle().then((handle) => {
+        const owner = normalizeWatchHandle(handle || getSelf());
+        if (!owner || incoming?.ownerHandle !== owner || incoming.niche !== xNiche.trim()) return;
+        let changed = false, storageNeedsRepair = false;
+        const incomingEntries = incoming.entries ?? {};
+        for (const key of heavyHitters.keys()) if (!incomingEntries[key]) storageNeedsRepair = true;
+        for (const [key, entry] of Object.entries(incomingEntries)) {
+          if (!entry?.at || Date.now() - entry.at >= HEAVY_HITTER_TTL_MS) continue;
+          const before = heavyHitters.get(key);
+          const merged = mergeHeavyHitterEntry(before, entry);
+          if (JSON.stringify(before) !== JSON.stringify(merged)) {
+            heavyHitters.set(key, merged);
+            changed = true;
+          }
+          if (JSON.stringify(entry) !== JSON.stringify(merged)) storageNeedsRepair = true;
+        }
+        if (changed || storageNeedsRepair) schedulePersistReach();
+        if (changed) renderDock();
+      });
+    }
+    if (changes[CONFIG.X_PAUSED_KEY]) { const p = changes[CONFIG.X_PAUSED_KEY].newValue === true; if (p !== paused) { paused = p; if (p) { scoreGeneration++; dismissPanel(); targetDrafts.clear(); if (dockPlayOpen) resetPlay(); } renderDock(); if (!p) rescan(); } } // synced from the popup / another tab
+    if (changes[CONFIG.X_MY_FOLLOWERS_KEY]) { myFollowers = Number(changes[CONFIG.X_MY_FOLLOWERS_KEY].newValue) || 0; syncFreshReachShortlistIntoRadar(); renderDock(); }
+    if (changes[CONFIG.X_MY_HANDLE_KEY]) {
+      resetFeedScores(); opps.clear();
+      selfHandle = ""; ownStats = undefined;
+      resetFreshReachRadar();
+      const nextOwner = normalizeWatchHandle(String(changes[CONFIG.X_MY_HANDLE_KEY].newValue || getSelf()));
+      if (nextOwner !== replyLog.ownerHandle) {
+        pendingReplyLog = undefined;
+        replyLog = freshReplyLog(nextOwner);
+        learn = freshLearn(nextOwner);
+        commentedIds.clear();
+      }
+      syncInboundOwner(true);
+      invalidateLearnedMults();
+      void ensureTargetOwner(); void ensureFreshReachWatchOwner().then(() => renderDock());
+    }
+    if (changes[CONFIG.X_LEARN_STATS_KEY]) { const nv = changes[CONFIG.X_LEARN_STATS_KEY].newValue as LearnStore | undefined; if (nv?.handle && normalizeWatchHandle(nv.handle) === replyLog.ownerHandle) { learn = nv; foldRelationshipMemory(); renderDock(); } } // synced from another tab's daily scan
+    if (changes[CONFIG.X_IDEAS_KEY]) {
+      // Another tab wrote the drafts queue (set/cleared a reminder, toasted a due one, shipped).
+      // Adopt only when this tab isn't mid-edit (a rebuild would eat the caret) and skip our own
+      // echo (same serialized value). remindedAt syncing here is what prevents double toasts.
+      const nv = changes[CONFIG.X_IDEAS_KEY].newValue;
+      if (Array.isArray(nv) && !dockInputFocused() && JSON.stringify(nv) !== JSON.stringify(ideaQueue)) {
+        ideaQueue = (nv as IdeaRecord[]).filter((r) => r && r.id && typeof r.text === "string");
+        renderDock();
+      }
+    }
+    if (changes[CONFIG.X_REPLY_LOG_KEY]) {
+      // Another tab wrote the reply ledger. MERGE (union), never adopt — a stale tab's blob must not
+      // reset the rolling-hour count the ease-off safety guard reads, or defeat the daily tally.
+      const nv = changes[CONFIG.X_REPLY_LOG_KEY].newValue as Partial<ReplyLog> | undefined;
+      const incomingOwner = normalizeWatchHandle(nv?.ownerHandle || "");
+      if (!replyLog.ownerHandle) pendingReplyLog = nv;
+      if (nv && typeof nv === "object" && incomingOwner && incomingOwner === normalizeWatchHandle(replyLog.ownerHandle || "")) {
+        replyLog = mergeReplyLog(replyLog, nv); invalidateLearnedMults(); syncFreshReachShortlistIntoRadar(); for (const r of replyLog.sent) if (r.postId) commentedIds.add(r.postId); renderDock();
+      }
+    }
+    if (changes[CONFIG.X_PACE_RESET_KEY]) {
+      paceResetAt = Number(changes[CONFIG.X_PACE_RESET_KEY].newValue) || 0;
+      renderDock(); requestScan();
+    }
+    if (changes[CONFIG.X_MY_POSTS_KEY]) {
+      const cache = changes[CONFIG.X_MY_POSTS_KEY].newValue as OwnPostsCache | undefined;
+      if (cache?.stats && normalizeWatchHandle(cache.handle) === replyLog.ownerHandle) { ownStats = cache.stats; refreshInboundScopes(); }
+    }
+    if (changes[CONFIG.X_SUPPORTERS_KEY]) { hydrateInbound(changes[CONFIG.X_SUPPORTERS_KEY].newValue); foldRelationshipMemory(); renderDock(); } // synced from another tab's notifications harvest (validated, not trusted raw)
+    if (changes[CONFIG.X_RELATIONSHIP_MEMORY_KEY]) {
+      relationshipMemory = mergeRelationshipMemory(relationshipMemory, changes[CONFIG.X_RELATIONSHIP_MEMORY_KEY].newValue as RelationshipMemoryStore | undefined, Date.now());
+      if (!dockInputFocused()) renderDock();
+    }
+    if (changes[CONFIG.X_THREADS_DONE_KEY]) { hydrateThreadsDone(changes[CONFIG.X_THREADS_DONE_KEY].newValue); renderDock(); } // marked-done threads synced from another tab
+    if (changes[CONFIG.X_OPPORTUNITY_METRICS_KEY]) {
+      opportunityMetrics = mergeOpportunityMetricStores(opportunityMetrics, changes[CONFIG.X_OPPORTUNITY_METRICS_KEY].newValue as OpportunityMetricStore | undefined, Date.now());
+      if (!dockInputFocused()) renderDock();
+    }
+    if (changes[CONFIG.X_TARGETS_KEY]) { const nv = changes[CONFIG.X_TARGETS_KEY].newValue as TargetStore | undefined; if (nv && Array.isArray(nv.targets) && (!freshReachWatchStore.ownerHandle || !nv.handle || nv.handle.toLowerCase() === freshReachWatchStore.ownerHandle || nv.handle.toLowerCase() === targetStore.handle.toLowerCase())) { targetStore = nv; renderDock(); } } // synced only for the active owner
+    if (changes[CONFIG.X_FRESH_REACH_WATCHLIST_KEY]) {
+      const owner = freshReachWatchStore.ownerHandle || learn.handle || selfHandle;
+      freshReachWatchStore = normalizeFreshReachWatchStore(changes[CONFIG.X_FRESH_REACH_WATCHLIST_KEY].newValue, owner);
+      if (!dockInputFocused()) renderDock();
+    }
+    if (changes[CONFIG.TWTTR_KEY_KEY]) {
+      // RapidAPI key changed — let lookups try again and drop the failed-lookup backoff.
+      dailyDataAvailable = Boolean(changes[CONFIG.TWTTR_KEY_KEY].newValue);
+      twttrUnconfigured = !dailyDataAvailable;
+      renderDock();
+      for (const [k, v] of authorReach) if (v.failed) authorReach.delete(k);
+    }
+  });
+  // The side panel can bring an already open X home tab back to Daily Five.
+  // Reject page scripts, untrusted senders and tabs with work in progress.
+  chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+    if (msg?.type !== "OPEN_DAILY_FIVE") return false;
+    const ok = sender.id === chrome.runtime.id && sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL("popup.html")
+      && location.pathname === "/home" && enabled && !invalidated && !pendingManualReply && !panelHost && !dockInputFocused();
+    if (ok) openDailyFive();
+    reply({ ok });
+    return false;
+  });
+  if (location.pathname === "/home" && location.hash === "#goobi-daily-five") openDailyFive();
+  else renderDock();
+  bodyObs = new MutationObserver(() => requestScan());
+  bodyObs.observe(document.body, { childList: true, subtree: true });
+
+  // Content scripts can't intercept the page's history.pushState, so poll the URL.
+  let lastUrl = location.href;
+  urlPoll = setInterval(() => {
+    if (invalidated || !contextOK()) { teardown(); return; }
+    if (location.href === lastUrl) return;
+    lastUrl = location.href;
+    dismissPanel();
+    if (seen.size > 600 || scoreFailures.size > 600) { resetFeedScores(); opps.clear(); authorReach.clear(); } // bound memory across long sessions
+    selfHandle = "";
+    requestScan();
+    renderDock();
+  }, 700);
+
+  await restoreReplyTypingSession();
+
+  checkDueReminders(); // anything already due on load toasts once now (the SW badge is separate)
+  remindPoll = setInterval(checkDueReminders, 30_000);
+
+  // Pace pressure decays continuously rather than dropping at a rigid one-hour cliff. Refresh only
+  // when the displayed tenth/level changes; leaving ease-off also resumes ambient scanning.
+  let lastPaceKey = "";
+  pacePoll = setInterval(() => {
+    const pace = currentReplyPace();
+    const nextKey = `${pace.level}:${pace.pressure.toFixed(1)}:${pace.resetAt ?? 0}`;
+    if (nextKey === lastPaceKey && !(dockOpen && dockView === "daily")) return;
+    const wasEaseoff = lastPaceKey.startsWith("easeoff:");
+    lastPaceKey = nextKey;
+    if (wasEaseoff && pace.level !== "easeoff") dailyFive.reset();
+    if (!dockInputFocused()) renderDock();
+    if (wasEaseoff && pace.level !== "easeoff") requestScan();
+  }, 30_000);
+
+  scan();
+}
+
+const host = location.hostname;
+if (window.top === window && /(^|\.)(x|twitter)\.com$/.test(host)) {
+  void boot();
+}

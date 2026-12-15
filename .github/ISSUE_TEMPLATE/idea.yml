@@ -1,0 +1,14 @@
+name: Suggest an improvement
+description: Tell us what would make your daily five easier.
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What were you trying to do?
+      description: Use fictional examples. Leave out account details, private messages and credentials.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: How would you like Goobi to help?

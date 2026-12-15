@@ -1,0 +1,88 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 440" width="1280" height="440" role="img" aria-labelledby="title desc">
+  <title id="title">Goobi</title>
+  <desc id="desc">Five conversations worth your time. Goobi sits under five stars by a lake at dusk.</desc>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#1b1834"/><stop offset=".42" stop-color="#544174"/><stop offset=".68" stop-color="#dd7682"/><stop offset=".86" stop-color="#ffb971"/>
+    </linearGradient>
+    <linearGradient id="shade">
+      <stop stop-color="#181529"/><stop offset=".3" stop-color="#1b162e" stop-opacity=".94"/><stop offset=".66" stop-color="#221938" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="lake" x2="0" y2="1">
+      <stop stop-color="#ffba83"/><stop offset="1" stop-color="#644c80"/>
+    </linearGradient>
+    <path id="glint" d="M-2-8h4v6h6v4H2v6h-4V2h-6v-4h6z"/>
+    <path id="star" fill="#ffe39a" d="M-4-20h8v8h4v4h12v8h-4v4h-4v8h4v8H8v-4H4v-4h-8v4h-4v4h-8v-8h4V4h-4V0h-4v-8h12v-4h4z"/>
+    <g id="pine">
+      <path d="M-3 0h6v-18h24v-6h-6v-6h-6v-6h6v-6h-6v-6H9v-6h6v-6H9v-12H3v-12h-6v12h-6v12h-6v6h6v6h-6v6h-6v6h6v6h-6v6h-6v6h24z"/>
+    </g>
+    <path id="o" fill-rule="evenodd" d="M54 0C22 0 0 21 0 53s22 53 54 53 54-21 54-53S86 0 54 0Zm0 30c13 0 20 10 20 23s-7 23-20 23-20-10-20-23 7-23 20-23Z"/>
+    <style>
+      @media (prefers-reduced-motion:no-preference){
+        #eyes {transform-origin:960px 242px;animation:blink 5.5s infinite}
+        @keyframes blink {0%,64%,68%,100%{transform:scaleY(1)}66%{transform:scaleY(.11)}}
+        .twinkle {animation:light 3.8s ease-in-out infinite alternate}
+        .late {animation-delay:-3s}
+        @keyframes light {from{opacity:.35}to{opacity:1}}
+      }
+    </style>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1280v440H0z"/>
+  <g shape-rendering="crispEdges">
+    <g fill="#ffcaba" opacity=".35">
+      <path d="M580 222h72v-6h60v6h25v6H580zM760 236h72v6h-72zM1080 193h60v-6h62v6h38v6h-160zM710 253h55v4h-55z"/>
+    </g>
+    <path fill="#9f5982" d="M0 260h540v-14h65v8h34v10h35v10h30v8h29v9h42v10h28v9h32v9h95v-9h55v-8h65v-15h29v-14h30v-9h35v-15h40v-9h54v-12h60v160H0z"/>
+    <path fill="#5a406e" d="M0 250h511v9h24v15h40v8h37v8h23v12h40v9h38v8h48v8h50v8h114v-11h72v-15h46v-13h47v-8h32v-16h46v-10h68v-19h50v124H0z"/>
+    <path fill="url(#lake)" d="M0 345h1280v95H0z"/>
+    <path fill="#ffdf91" d="M741 349h154v4H741zM704 359h97v4h-97zM758 369h81v4h-81zM685 380h65v4h-65zM733 390h43v4h-43zM695 400h35v4h-35z"/>
+    <path fill="#71496b" d="M580 351h136v4H580zM678 369h50v3h-50zM600 386h78v5h-78zM723 410h63v5h-63z"/>
+    <g fill="#35294f">
+      <use xlink:href="#pine" x="573" y="340"/><use xlink:href="#pine" transform="translate(614 347) scale(.8)"/><use xlink:href="#pine" transform="translate(645 351) scale(.67)"/><use xlink:href="#pine" transform="translate(667 350) scale(.45)"/>
+      <path d="M0 310h580v12h45v12h49v6h44v6h35v4H0z"/>
+      <use xlink:href="#pine" transform="translate(1150 334) scale(1.2)"/><use xlink:href="#pine" transform="translate(1210 322) scale(1.8)"/><use xlink:href="#pine" transform="translate(1112 335) scale(.8)"/>
+      <path d="M990 344v-12h148v-24h42v-21h100v75z"/>
+    </g>
+    <g fill="#1b172e">
+      <use xlink:href="#pine" transform="translate(1265 349) scale(3.3)"/><use xlink:href="#pine" transform="translate(1192 369) scale(1.55)"/><use xlink:href="#pine" transform="translate(1224 339) scale(2.1)"/>
+      <path d="M0 325h527v10h54v15h29v12h36v6h35v8h-65v9h-20v11h-48v9h91v9h56v10h27v16H0z"/>
+      <path d="M696 440v-10h50v-12h30v-10h26v-18h18v-26h32v-18h48v-10h235v-8h65v-13h80v125z"/>
+    </g>
+    <path fill="#774956" d="M812 371v-14h26v-16h45v-10h234v8h47v12h-97v9H914v-5h-50v9h-28v7z"/>
+    <path fill="#ffac74" d="M829 356v-9h14v-10h44v-8h206v6H930v6h-57v6h-21v9z"/>
+    <path fill="#422944" d="M854 383h33v6h-33zM910 369h33v6h-33zM825 406h34v6h-34zM1040 386h68v8h-68zM1130 369h15v6h-15z"/>
+    <path fill="#272042" d="M864 341h201v6H864z"/>
+  </g>
+  <path fill="url(#shade)" d="M0 0h1280v440H0z"/>
+  <g fill="#fff0ca">
+    <path opacity=".52" d="M34 47h4v4h-4zM244 53h3v3h-3zM360 93h4v4h-4zM459 34h3v3h-3zM560 61h4v4h-4zM596 172h3v3h-3zM702 46h3v3h-3zM807 77h4v4h-4zM882 35h3v3h-3zM1030 39h4v4h-4zM1132 72h4v4h-4zM1223 124h5v5h-5zM740 147h5v5h-5zM694 189h4v4h-4zM1195 40h3v3h-3zM713 264h4v4h-4zM1026 132h4v4h-4zM878 149h3v3h-3zM1132 230h5v5h-5zM805 283h5v5h-5zM43 295h4v4h-4z"/>
+    <g class="twinkle"><use xlink:href="#glint" x="655" y="111"/><use xlink:href="#glint" x="1176" y="140"/><use xlink:href="#glint" x="812" y="221"/></g>
+    <g class="twinkle late" fill="#a0efda"><use xlink:href="#glint" x="1094" y="262"/><use xlink:href="#glint" x="760" y="73"/><use xlink:href="#glint" x="387" y="52"/></g>
+  </g>
+  <g shape-rendering="crispEdges">
+    <use xlink:href="#star" transform="translate(809 155) scale(.8)"/>
+    <use xlink:href="#star" x="875" y="100"/>
+    <use xlink:href="#star" transform="translate(960 74) scale(1.25)"/>
+    <use xlink:href="#star" x="1045" y="100"/>
+    <use xlink:href="#star" transform="translate(1111 155) scale(.8)"/>
+    <!-- Goobi's original 16-column toolbar sprite, lit by the sunset. -->
+    <path fill="#fa9064" d="M896 149h128v16h16v16h16v16h16v112h-16v16h-16v16h-48v-16h-64v16h-48v-16h-16v-16h-16V197h16v-16h16v-16h16z"/>
+    <path fill="#ffbb82" d="M896 149h128v16H896v16h-16v16h-16v64h-16v-64h16v-16h16v-16h16z"/>
+    <path fill="#db5f53" d="M848 293h16v16h192v-96h16v96h-16v16h-16v16h-48v-16h-64v16h-48v-16h-16v-16h-16z"/>
+    <g id="eyes">
+      <path fill="#291c29" d="M912 229h32v48h-32zM976 229h32v48h-32z"/>
+      <path fill="#fff6e5" d="M928 229h16v16h-16zM976 229h16v16h-16z"/>
+    </g>
+    <path fill="#ed6857" d="M876 270h24v12h-24zM1020 270h24v12h-24z"/>
+    <path fill="#65c7b1" d="M1094 343v-12h-8v-8h12v8h4v-17h8v16h5v-8h10v10h-10v11zM801 377v-9h-6v-6h9v6h5v-12h6v21z"/>
+    <g fill="#ffcd78" class="twinkle late"><path d="M780 322h6v6h-6zM1139 299h7v7h-7zM1172 375h5v5h-5zM1230 390h7v7h-7zM771 395h4v4h-4z"/></g>
+  </g>
+  <!-- Hand-lettered wordmark -->
+  <g transform="translate(86 148)" fill="#fff2db">
+    <path fill-rule="evenodd" d="M108 4v94c0 33-23 51-58 51-18 0-34-5-46-14l13-23c9 6 19 10 31 10 17 0 26-7 26-21v-6c-6 7-15 11-27 11C19 106 0 84 0 53S19 0 47 0c12 0 22 5 28 13V4zM54 30c-13 0-20 10-20 23s7 23 20 23 20-10 20-23-7-23-20-23Z"/>
+    <use xlink:href="#o" x="116"/><use xlink:href="#o" x="230"/>
+    <path fill-rule="evenodd" transform="translate(346)" d="M0-35h34v47C41 4 50 0 62 0c27 0 47 22 47 53s-20 53-47 53c-13 0-23-5-29-13v10H0zM54 30c-13 0-20 10-20 23s7 23 20 23 20-10 20-23-7-23-20-23Z"/>
+    <path d="M465 3h34v100h-34z"/><circle cx="482" cy="-25" r="19" fill="#ff936b"/>
+  </g>
+  <text x="87" y="355" fill="#fff2db" font-size="33" font-family="Arial,Helvetica,sans-serif" letter-spacing="-.5">Five conversations worth your time.</text>
+</svg>

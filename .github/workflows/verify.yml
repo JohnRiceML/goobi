@@ -1,0 +1,32 @@
+name: Verify Goobi
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Use Node.js 22
+        uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Install locked dependencies
+        run: npm run setup
+
+      - name: Verify extension
+        run: npm run verify
+
+      - name: Compare the public ZIP and checksum with this build
+        run: node extension/scripts/package-chrome.mjs --check

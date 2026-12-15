@@ -1,0 +1,28 @@
+name: Report a bug
+description: Something broke during install or while using Goobi.
+body:
+  - type: markdown
+    attributes:
+      value: "Issues are public. Use fictional examples and remove keys, handles and private messages. For sensitive reports, follow [SECURITY.md](https://github.com/JohnRiceML/goobi/blob/main/SECURITY.md)."
+  - type: dropdown
+    id: area
+    attributes:
+      label: Where did this happen?
+      options:
+        - Install or update
+        - Daily Five in Free mode
+        - Connected X features
+        - LinkedIn
+        - Settings or another area
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you try, what did you expect and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Goobi version, Chrome version and operating system
